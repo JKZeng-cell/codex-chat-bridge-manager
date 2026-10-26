@@ -27,6 +27,37 @@ async function dingFixture(options = {}) {
   return { adapter, message, requests, errors };
 }
 
+test("DingTalk callback acknowledgement failure stays inside the adapter error boundary", async () => {
+  let callback;
+  const errors = [];
+  const client = { connected: true, registerCallbackListener(_topic, handler) { callback = handler; },
+    async connect() {}, disconnect() {}, socketCallBackResponse() { throw new Error("socket closed"); } };
+  const adapter = createPlatformAdapter({ bot: { platform: "dingtalk" }, feishu: {} }, {
+    onState() {}, onError(error) { errors.push(error.message); }, async onMessage() { assert.fail("Unacknowledged callback"); }
+  }, { dingtalkFactory: () => client });
+  await adapter.start();
+  try {
+    assert.doesNotThrow(() => callback({ headers: { messageId: "one" } }));
+    assert.deepEqual(errors, ["socket closed"]);
+  } finally { await adapter.stop(); }
+});
+
+test("DingTalk adapter can stop during connect without a late state update or callback", async () => {
+  let finish, callback;
+  const states = [];
+  const client = { connected: false, registerCallbackListener(_topic, handler) { callback = handler; },
+    connect() { return new Promise((resolve) => { finish = resolve; }); }, disconnect() {},
+    socketCallBackResponse() { assert.fail("Stopped callback must not acknowledge"); } };
+  const adapter = createPlatformAdapter({ bot: { platform: "dingtalk" }, feishu: {} }, {
+    onState(value) { states.push(value); }, onError() { assert.fail("Unexpected error"); },
+    async onMessage() { assert.fail("Stopped callback must not deliver"); }
+  }, { dingtalkFactory: () => client });
+  const pending = adapter.start();
+  await adapter.stop(); finish(); await pending;
+  assert.doesNotThrow(() => callback({ headers: { messageId: "one" } }));
+  assert.deepEqual(states, []);
+});
+
 test("DingTalk uses one AI card with full snapshots, ordered finalization and scoped group/private delivery", async (t) => {
   for (const group of [false, true]) {
     const f = await dingFixture({ group });

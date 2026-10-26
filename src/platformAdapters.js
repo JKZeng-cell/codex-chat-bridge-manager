@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { WSClient } from "@wecom/aibot-node-sdk";
-import { DWClient, TOPIC_ROBOT } from "dingtalk-stream";
+import { TOPIC_ROBOT } from "dingtalk-stream";
+import { DingTalkClient } from "./dingtalkClient.js";
 import { readJsonFile, writeJsonFile } from "./fileStore.js";
 import { requestJson, trustedWeixinBase, weixinHeaders } from "./platforms.js";
 import { splitReply } from "./platformReplies.js";
@@ -12,7 +13,6 @@ export function createPlatformAdapter(config, handlers, options = {}) {
   const credentials = config.feishu;
   const fetcher = options.fetch || fetch;
   let client;
-  let timer;
   let controller;
   let polling;
   let stopped = true;
@@ -175,10 +175,12 @@ export function createPlatformAdapter(config, handlers, options = {}) {
           });
           client.connect();
         } else if (platform === "dingtalk") {
-          client = options.dingtalkFactory?.() || new DWClient({ clientId: credentials.appId, clientSecret: credentials.appSecret, keepAlive: true, autoReconnect: true });
+          client = options.dingtalkFactory?.() || new DingTalkClient({ clientId: credentials.appId, clientSecret: credentials.appSecret },
+            { onState: state, onError: handlers.onError });
           client.registerCallbackListener(TOPIC_ROBOT, (frame) => {
-            if (frame.headers?.messageId) client.socketCallBackResponse(frame.headers.messageId, { success: true });
+            if (stopped) return;
             try {
+              if (frame.headers?.messageId) client.socketCallBackResponse(frame.headers.messageId, { success: true });
               const msg = JSON.parse(frame.data);
               const responder = dingResponder(msg);
               deliver({ id: msg.msgId || frame.headers?.messageId, chatId: msg.conversationId || msg.senderStaffId || msg.senderId,
@@ -188,15 +190,14 @@ export function createPlatformAdapter(config, handlers, options = {}) {
             } catch (error) { handlers.onError(error); }
           });
           await client.connect();
+          if (stopped) return;
           state(client.connected ? "running" : "starting");
-          timer = setInterval(() => state(client.connected ? "running" : "starting"), 1000);
-          timer.unref();
         } else {
           controller = new AbortController();
           polling = weixinLoop(controller.signal).catch((error) => state("error", error.message));
         }
       } catch (error) { await this.stop(); throw error; }
     },
-    async stop() { stopped = true; clearInterval(timer); controller?.abort(); client?.disconnect(); client = null; await polling; }
+    async stop() { stopped = true; controller?.abort(); client?.disconnect(); client = null; await polling; }
   };
 }

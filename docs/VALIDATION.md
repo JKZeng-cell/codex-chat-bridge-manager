@@ -1,5 +1,36 @@
 # Validation / 验证范围
 
+## v1.0.8 DingTalk Connection Stability / 钉钉连接稳定性
+
+Verified locally on 2026-10-26, Windows x64:
+
+- The installed 1.0.7 archive contains the SDK heartbeat that dereferences a
+  mutable current socket. Its old interval can outlive a disconnect and ping
+  a replacement socket while it is CONNECTING, matching the reported error.
+- All 195 automated tests pass. New tests cover ten repeated reconnect cycles,
+  stale heartbeat/close callbacks, CONNECTING/CLOSING sockets, synchronous and
+  asynchronous ping failures, missed pongs, bounded handshake waits, endpoint
+  aborts, late responses, explicit stop, independent bots, protocol callbacks
+  and adapter acknowledgement failures. A real local WebSocket server confirms
+  heartbeat and reconnect behavior without accessing a real platform account.
+- The application retains SDK message protocol handling but replaces its
+  transport timers. Only the current OPEN socket is pinged. Stopped or replaced
+  connections cannot be revived by old callbacks; TLS verification remains on.
+  Endpoint requests explicitly ask for JSON and use abortable bounded waits.
+- The unpacked and Portable 1.0.8 applications pass isolated desktop startup,
+  bundled-tool, renderer-isolation and tray/background-service checks. The
+  unpacked build also passes the installer-quit IPC check; both exit with zero.
+  Its packaged sources match the checkout and contain the guarded transport;
+  the archive has no private runtime roots. Production dependency audit reports
+  zero vulnerabilities.
+- Setup and Portable builds are local, unsigned artifacts. The existing real
+  desktop installation remains 1.0.7 and is not replaced automatically. No real
+  bot configuration, authorization, history or task was changed or replayed.
+  A live DingTalk/network interruption test still requires installing the fix
+  and user acceptance; this section does not claim that test has occurred.
+  The copied Setup in F:\Downloads matches the build SHA-256:
+  ab00096314d4c31e517da04f43913c9956faf6d3ab9de27505847604a1966951.
+
 ## v1.0.7 Reply Delivery Repair / 回复投递修复
 
 Verified locally on 2026-10-23, Windows x64:
