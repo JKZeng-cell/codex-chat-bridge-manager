@@ -1,5 +1,41 @@
 # Validation / 验证范围
 
+## v1.0.9 Long-Task Waiting / 长任务等待
+
+Verified locally on 2026-10-30, Windows x64:
+
+- The default fixed ten-minute execution deadline is replaced by no total limit
+  and a 30-minute stdout/stderr idle limit, as selected by the user. Explicit
+  legacy environment limits are preserved; per-bot zero overrides a total limit.
+- All 213 automated tests pass. Virtual-clock tests exercise over two hours of
+  continuing output, a real idle deadline after the final activity, independent
+  hard deadlines, disabled timers and complete timer disposal. These are simulated
+  long durations, not a two-hour real-account/model soak test.
+- Native Node child fixtures verify waiting for terminal completion, stderr
+  activity, idle failure without promoting a partial answer, cancellation,
+  persisted reason metadata and bounded post-completion teardown. No real model
+  request, bot message or production cancellation is submitted.
+- Bot store and real isolated HTTP tests cover independent limits, zero/null
+  roundtrips, validation and effective/default policy reporting. UI helpers retain
+  zero and blank inheritance correctly. Saving configuration does not mutate an
+  active runner; reconnect after its queue is idle to apply new limits.
+- Unpacked and Portable 1.0.9 pass isolated desktop smokes: renderer isolation,
+  bundled tools, timeout form controls, defaults of total 0 / idle 30 minutes,
+  tray restore/background service and exit code zero. The unpacked build also
+  verifies the protected installer-quit IPC. Packaged sources match this checkout
+  and include both timeout modules; no private runtime roots are packaged.
+- Local unsigned Setup/Portable binaries and matching update metadata are
+  generated. The Setup copied to F:\Downloads matches SHA-256
+  612307de29510d3d76667b3cce0a24ae3ec58af44eb36d7001f3093ab95d5f78.
+  No real installation is replaced, no service is restarted and no GitHub package
+  is published by this task. Existing authorization/history and global Codex/MCP
+  settings are unchanged.
+
+Idle detection measures process output, not semantic business progress. Legitimate
+silent commands can need a larger idle limit; repeated retry logs can keep an
+unlimited task alive. Both limits can be disabled explicitly. Local login/desktop
+smokes are not proof of live platform delivery or model endpoint availability.
+
 ## v1.0.8 DingTalk Connection Stability / 钉钉连接稳定性
 
 Verified locally on 2026-10-26, Windows x64:

@@ -65,6 +65,9 @@
                     <label><span>命令前缀</span><input name="commandPrefix" value="/codex" /></label>
                     <label><span>CLI 身份</span><select name="cliIdentity"><option value="bot">机器人</option><option value="user">用户</option></select></label>
                     <label><span>任务并发</span><input name="maxConcurrentJobs" type="number" min="1" value="1" /></label>
+                    <label><span>任务总时限（分钟）</span><input name="taskTimeoutMinutes" type="number" min="0" max="10080" step="1" placeholder="默认不限时" aria-describedby="timeout-help" /></label>
+                    <label><span>无输出超时（分钟）</span><input name="idleTimeoutMinutes" type="number" min="0" max="10080" step="1" placeholder="默认 30 分钟" aria-describedby="timeout-help" /></label>
+                    <p id="timeout-help" class="muted wide">0 表示不限制，留空跟随默认。未配置环境变量时，总时长不限、连续 30 分钟无 Codex 输出才超时；聊天平台的等待提示不算任务输出。执行中可先保存，空闲后重新连接生效，不会中断或重试旧任务。</p>
                     <label class="wide"><span>允许的 chat_id</span><input name="allowedChatIds" placeholder="逗号分隔，留空不限制" /></label>
                     <label class="wide"><span>允许的 open_id</span><input name="allowedOpenIds" placeholder="逗号分隔，留空不限制" /></label>
                   </div>

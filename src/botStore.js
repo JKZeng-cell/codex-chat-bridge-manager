@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { assertPlatform, trustedWeixinBase } from "./platforms.js";
+import { timeoutMinutes } from "./runTimeouts.js";
 
 import { readJsonFile, updateJsonFile } from "./fileStore.js";
 
@@ -45,6 +46,8 @@ function normalizeBotRecord(input, current = null) {
     workdir: String(input.workdir || current?.workdir || "").trim(),
     model: String(input.model ?? current?.model ?? "").trim(),
     maxConcurrentJobs: Number(input.maxConcurrentJobs ?? current?.maxConcurrentJobs ?? 1) || 1,
+    taskTimeoutMinutes: timeoutMinutes(input.taskTimeoutMinutes !== undefined ? input.taskTimeoutMinutes : current?.taskTimeoutMinutes, "任务总时限"),
+    idleTimeoutMinutes: timeoutMinutes(input.idleTimeoutMinutes !== undefined ? input.idleTimeoutMinutes : current?.idleTimeoutMinutes, "无输出超时"),
     autoStart: input.autoStart ?? current?.autoStart ?? true,
     createdAt: current?.createdAt || now,
     updatedAt: now

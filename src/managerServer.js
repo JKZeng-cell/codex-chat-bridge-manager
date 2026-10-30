@@ -127,6 +127,7 @@ export function createManagerServer(config, options = {}) {
     const cli = await cliTaskManager.getStatus();
 
     return {
+      defaults: { taskTimeoutMinutes: config.codex.timeoutMs / 60000, idleTimeoutMinutes: config.codex.idleTimeoutMs / 60000 },
       system: {
         state: "running",
         pid: process.pid,

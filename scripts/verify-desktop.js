@@ -11,6 +11,8 @@ assert.equal(files.some((file) => /^(?:state|runs|pet-runs|output|\.env)(?:\/|$)
 for (const required of ["electron/main.js", "electron/tray.js", "electron/shutdown.js", "src/codexRunner.js", "src/codexStatus.js", "src/platformCli.js", "src/platformCliManager.js", "src/platformReplies.js", "src/wecomReplies.js", "src/public/sessionDelivery.js", "src/public/platformCli.js", "src/public/systemStatus.js", "src/public/avatars.js", "src/public/index.html", "LICENSE", "NOTICE.md"]) assert.ok(files.includes(required), "Missing packaged file: " + required);
 const packaged = JSON.parse(extractFile(archive, "package.json").toString());
 assert.ok(files.includes("src/dingtalkClient.js"), "Missing guarded DingTalk transport");
+assert.ok(files.includes("src/runTimeouts.js"), "Missing task timeout watchdog");
+assert.ok(files.includes("src/public/taskTimeouts.js"), "Missing timeout form controls");
 const source = JSON.parse(fs.readFileSync("package.json", "utf8"));
 assert.equal(packaged.version, source.version);
 for (const file of files.filter((name) => /^(src|electron)\/.+\.(js|html|css)$/.test(name))) {

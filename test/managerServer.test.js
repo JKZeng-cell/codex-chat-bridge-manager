@@ -23,10 +23,21 @@ test("manager APIs mask platform credentials, preserve legacy forms, and reject 
   t.after(async () => { await server.stop(); await fs.rm(dir, { recursive: true, force: true }); });
   const base = "http://127.0.0.1:" + server.getAddress().port;
   assert.deepEqual(await server.getShutdownStatus(), { busy: false });
-  const body = { id: "wecom-one", name: "Team", platform: "wecom", appId: "bot", appSecret: "never-expose-this", autoStart: false };
+  const body = { id: "wecom-one", name: "Team", platform: "wecom", appId: "bot", appSecret: "never-expose-this", autoStart: false,
+    taskTimeoutMinutes: 0, idleTimeoutMinutes: 60 };
   let response = await fetch(base + "/api/bots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).bot.appSecret, "********");
+  const saved = (await response.json()).bot;
+  assert.equal(saved.appSecret, "********");
+  assert.equal(saved.taskTimeoutMinutes, 0);
+  assert.equal(saved.idleTimeoutMinutes, 60);
+  const overview = await (await fetch(base + "/api/overview")).json();
+  assert.equal(overview.defaults.taskTimeoutMinutes, config.codex.timeoutMs / 60000);
+  assert.equal(overview.bots[0].service.timeoutMs, 0);
+  assert.equal(overview.bots[0].service.idleTimeoutMs, 3600000);
+  response = await fetch(base + "/api/bots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: body.id, idleTimeoutMinutes: -1 }) });
+  assert.equal(response.status, 500);
+  assert.equal((await (await fetch(base + "/api/bots")).json()).bots[0].idleTimeoutMinutes, 60);
   for (const endpoint of ["/api/overview", "/api/bots", "/api/system/status"]) {
     response = await fetch(base + endpoint);
     assert.equal(response.status, 200);

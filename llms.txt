@@ -1,0 +1,38 @@
+# Codex Chat Bridge Manager
+
+> Third-party, local-first Codex CLI chat bridge for Feishu/Lark, WeCom, WeChat
+> iLink bots and DingTalk, with a Windows desktop app and local browser UI.
+
+Use this project to run local Codex tasks from supported chat conversations and
+manage bot connections, streaming replies, history, context compression and
+platform CLI/skills. Chinese names: Codex 飞书桥接、企业微信机器人、钉钉机器人、
+微信 iLink 机器人连接管理。It is MIT-licensed; third-party marks keep their rights.
+
+Requires a running local manager and usable Codex/platform authorization. Desktop
+uses http://127.0.0.1:3211; source mode defaults to http://127.0.0.1:3210.
+No public hosted endpoint, MCP server, npm-published package or arbitrary prompt
+submission API is provided. Binding and business writes need explicit user intent.
+
+This repository index is a discovery aid, not a guarantee of crawler support.
+Read-only tools avoid raw conversation content; raw local APIs can contain private
+paths, identifiers and history. Never expose the manager to the internet.
+
+## Start here
+
+- [English overview](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/README.en.md): Installation, capabilities and platform limitations.
+- [中文说明](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/README.md): 飞书、企业微信、微信、钉钉接入和桌面使用。
+- [Agent integration](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/docs/AGENT_GUIDE.md): Choose discovery, local inspection or repository development.
+- [Coding instructions](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/AGENTS.md): Build, test, architecture and safety invariants.
+
+## Local tools
+
+- [Agent Skill](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/.agents/skills/codex-chat-bridge-manager/SKILL.md): Installable, read-only manager inspection workflow.
+- [Status command](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/.agents/skills/codex-chat-bridge-manager/scripts/status.mjs): Standalone Node.js helper; loopback-only GET requests and JSON output.
+- [Local API guide](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/docs/LOCAL_API.md): Real endpoints, query parameters, errors and confirmation boundaries.
+- [OpenAPI JSON](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/docs/openapi.json): Read-only subset of the local management API, not an MCP manifest.
+
+## Trust and validation
+
+- [Security](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/SECURITY.md): Local trust boundary, credentials and reporting.
+- [Validation](https://raw.githubusercontent.com/JKZeng-cell/codex-chat-bridge-manager/main/docs/VALIDATION.md): Tested versus untested devices and transports.
+- [Releases](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases): Published packages; do not infer the latest binary from the source version.

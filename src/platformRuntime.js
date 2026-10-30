@@ -116,6 +116,7 @@ export function createPlatformRuntime(config, options = {}) {
     },
     getStatus() { return { ...status, botId: config.bot.id, botName: config.bot.name,
       workdir: config.codex.workdir, model: config.codex.model, logDir: config.runtime.logDir,
+      timeoutMs: config.codex.timeoutMs, idleTimeoutMs: config.codex.idleTimeoutMs,
       sessionStorePath: config.runtime.sessionThreadStorePath,
       queue: { activeCount: queue.activeCount, pendingCount: Math.max(0, outstanding + accepting - queue.activeCount) } }; }
   };

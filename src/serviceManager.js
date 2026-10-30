@@ -1,6 +1,7 @@
 import { buildRuntimeConfigFromBot } from "./config.js";
 import { createBridgeRuntime } from "./bridgeRuntime.js";
 import { createPlatformRuntime } from "./platformRuntime.js";
+import { resolveBotTimeouts } from "./runTimeouts.js";
 
 function keepRecent(items, limit = 100) {
   return items.slice(-limit);
@@ -93,6 +94,7 @@ export function createServiceManager(config, botStore, options = {}) {
                   lastMessageAt: "",
                   workdir: bot.workdir || config.codex.workdir,
                   model: bot.model || config.codex.model,
+                  ...resolveBotTimeouts(bot, config.codex),
                   configurationChanged: false,
                   logDir: "",
                   sessionStorePath: "",

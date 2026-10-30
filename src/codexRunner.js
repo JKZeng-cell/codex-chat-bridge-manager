@@ -8,6 +8,7 @@ import { finished } from "node:stream/promises";
 
 import { cleanCodexCliNoise } from "./utils.js";
 import { PLATFORM_CLIS, platformCliDirectory, platformCliEnvironment, resolvePlatformCli } from "./platformCli.js";
+import { createRunWatchdog, resolveBotTimeouts } from "./runTimeouts.js";
 
 function makeRunId(messageId) {
   const safeMessageId = messageId.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -84,7 +85,9 @@ export class CodexRunError extends Error {
 
 export function createCodexRunner(config, options = {}) {
   return {
-    async run({ prompt, messageId, onEvent, onStderr, resumeSessionId }) {
+    async run({ prompt, messageId, onEvent, onStderr, resumeSessionId, signal }) {
+      if (signal?.aborted) throw new CodexRunError("Codex execution cancelled", { cancelled: true });
+      const timeoutPolicy = resolveBotTimeouts({}, config.codex);
       await fsp.mkdir(config.runtime.logDir, { recursive: true });
       if (config.bot?.platformCliEnabled && PLATFORM_CLIS[config.bot.platform]) await fsp.mkdir(platformCliDirectory(config, config.bot), { recursive: true });
 
@@ -104,7 +107,9 @@ export function createCodexRunner(config, options = {}) {
       let lastAgentMessage = "";
       let completeProcess;
       let completionTimer;
-      let timeoutTimer;
+      let watchdog;
+      let abortRun;
+      let runError;
       let exitDrainTimer;
       let cleanupRequested = false;
       const decoder = new StringDecoder("utf8");
@@ -117,7 +122,8 @@ export function createCodexRunner(config, options = {}) {
               typeof event.item.text === "string" && event.item.phase !== "commentary") lastAgentMessage = event.item.text;
           if (["turn.completed", "turn.failed"].includes(event.type) && !terminal) {
             terminal = event.type;
-            clearTimeout(timeoutTimer);
+            watchdog?.stop();
+            signal?.removeEventListener("abort", abortRun);
             // The turn is over even when CLI/MCP teardown keeps the process alive.
             completionTimer = setTimeout(() => {
               if (child.exitCode === null && child.signalCode === null) {
@@ -148,6 +154,7 @@ export function createCodexRunner(config, options = {}) {
       };
 
       child.stdout.on("data", (chunk) => {
+        watchdog?.activity();
         transcriptStream.write(chunk);
         stdoutTail = captureTail(stdoutTail, chunk);
 
@@ -166,6 +173,7 @@ export function createCodexRunner(config, options = {}) {
       });
 
       child.stderr.on("data", (chunk) => {
+        watchdog?.activity();
         transcriptStream.write(chunk);
         stderrTail = captureTail(stderrTail, chunk);
         onStderr?.(cleanCodexCliNoise(chunk.toString("utf8")));
@@ -182,24 +190,34 @@ export function createCodexRunner(config, options = {}) {
           if (finalLine) parseEvent(finalLine);
           resolve(terminal === "turn.completed" ? 0 : terminal === "turn.failed" ? 1 : code);
         };
-        timeoutTimer = setTimeout(() => {
+        const fail = (message, details = {}) => {
+          if (settled || terminal) return;
           settled = true;
+          watchdog?.stop();
           child.kill();
           reject(
-            new CodexRunError("Codex execution timed out", {
+            new CodexRunError(message, {
               outputPath,
               transcriptPath,
               metadataPath,
               stdoutTail,
-              stderrTail
+              stderrTail,
+              ...details
             })
           );
-        }, config.codex.timeoutMs);
+        };
+        watchdog = createRunWatchdog(timeoutPolicy, { ...options.watchdog,
+          onTimeout: (details) => fail(details.timeoutType === "idle"
+            ? "Codex execution timed out: no process output within the configured idle limit"
+            : "Codex execution timed out: configured total task limit reached", details) });
+        abortRun = () => fail("Codex execution cancelled", { cancelled: true });
+        signal?.addEventListener("abort", abortRun, { once: true });
+        if (signal?.aborted) abortRun();
 
         child.on("error", (error) => {
           if (settled) return;
           settled = true;
-          clearTimeout(timeoutTimer);
+          watchdog?.stop();
           reject(
             new CodexRunError(`Failed to start Codex: ${error.message}`, {
               outputPath,
@@ -213,13 +231,14 @@ export function createCodexRunner(config, options = {}) {
 
         child.on("exit", (code) => {
           if (settled) return;
-          clearTimeout(timeoutTimer);
+          watchdog?.stop();
           // Descendants can retain stdio after the CLI exits; do not wait forever.
           exitDrainTimer = setTimeout(() => completeProcess(code ?? 1), options.exitDrainMs ?? 250);
         });
         child.on("close", (code) => completeProcess(code ?? 1));
-      }).finally(async () => {
-        clearTimeout(timeoutTimer);
+      }).catch((error) => { runError = error; return 1; }).finally(async () => {
+        watchdog?.stop();
+        signal?.removeEventListener("abort", abortRun);
         clearTimeout(completionTimer);
         clearTimeout(exitDrainTimer);
         if (child.killed && child.exitCode === null && child.signalCode === null) {
@@ -246,17 +265,21 @@ export function createCodexRunner(config, options = {}) {
         exitCode,
         terminalEvent: terminal,
         cleanupRequested,
+        ...timeoutPolicy,
+        ...(runError ? { timeoutType: runError.details?.timeoutType || "", cancelled: runError.details?.cancelled === true,
+          limitMs: runError.details?.limitMs, idleForMs: runError.details?.idleForMs } : {}),
         command,
         args,
         threadId,
         workdir: config.codex.workdir,
         outputPath,
-        transcriptPath
+        transcriptPath,
+        metadataPath
       };
       await fsp.writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
 
-      if (exitCode !== 0 || !message.trim()) {
-        throw new CodexRunError("Codex execution failed", {
+      if (runError || exitCode !== 0 || !message.trim()) {
+        throw new CodexRunError(runError?.message || "Codex execution failed", {
           ...metadata,
           stdoutTail,
           stderrTail: cleanCodexCliNoise(stderrTail)

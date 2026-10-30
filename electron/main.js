@@ -56,6 +56,8 @@ async function smokeTest(paths, origin) {
   result.builtinSkills = await win.webContents.executeJavaScript(`(async()=>{const data=await(await fetch('/api/skills')).json();const builtin=data.skills.filter(x=>x.source==='builtin');return {wecom:builtin.filter(x=>x.name.startsWith('wecomcli-')).length,dingtalk:builtin.filter(x=>x.name.startsWith('dingtalk-')).length}})()`);
   if (result.builtinSkills.wecom < 1 || result.builtinSkills.dingtalk < 1 || !result.wecomCli || !result.dingtalkCli) throw new Error("Bundled platform tooling smoke failed.");
   result.appVersion = app.getVersion();
+  result.taskTimeouts = await win.webContents.executeJavaScript(`(async()=>{const overview=await(await fetch('/api/overview')).json();const controls=await import('/taskTimeouts.js');const form=document.querySelector('#bot-form');controls.fillTaskTimeouts(form,{taskTimeoutMinutes:0,idleTimeoutMinutes:60},overview.defaults);return {...controls.readTaskTimeouts(Object.fromEntries(new FormData(form))),defaults:overview.defaults}})()`);
+  if (result.taskTimeouts.taskTimeoutMinutes !== 0 || result.taskTimeouts.idleTimeoutMinutes !== 60) throw new Error("Desktop timeout form smoke failed.");
   result.health = await win.webContents.executeJavaScript(`(async()=>{const overview=await(await fetch('/api/overview')).json();const codex=await(await fetch('/api/codex/status',{method:'POST'})).json();return {managerState:overview.system.state,codexState:codex.state,codexVersion:codex.version,codexCheckedAt:codex.checkedAt,healthCards:document.querySelectorAll('.health-surface').length,footer:document.querySelector('.app-footer')?.textContent}})()`);
   result.userData = app.getPath("userData");
   result.origin = origin;

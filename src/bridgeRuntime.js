@@ -672,6 +672,8 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
         lastError,
         lastMessageAt,
         workdir: config.codex.workdir,
+        timeoutMs: config.codex.timeoutMs,
+        idleTimeoutMs: config.codex.idleTimeoutMs,
         model: config.codex.model,
         logDir: config.runtime.logDir,
         sessionStorePath: config.runtime.sessionThreadStorePath,

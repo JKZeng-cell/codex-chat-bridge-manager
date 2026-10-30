@@ -10,6 +10,12 @@ if (scenario === "legacy") {
   await fs.writeFile(output, answer);
 } else {
   event({ type: "turn.started" });
+  if (scenario === "long-running") await new Promise((resolve) => setTimeout(resolve, 150));
+  if (scenario === "stderr-progress") {
+    const timer = setInterval(() => process.stderr.write("fixture working\n"), 50);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    clearInterval(timer);
+  }
   event({ type: "item.completed", item: { type: "reasoning", text: "private reasoning" } });
   const message = { type: "item.completed", item: { type: "agent_message", text: answer } };
   if (scenario === "split-utf8") {
@@ -22,5 +28,5 @@ if (scenario === "legacy") {
   if (scenario === "complete-hang") await fs.writeFile(output, "partial file");
   if (scenario === "normal") await fs.writeFile(output, answer);
   if (scenario !== "no-terminal") event({ type: scenario === "failed" ? "turn.failed" : "turn.completed" });
-  if (scenario !== "normal") setInterval(() => {}, 1000);
+  if (!["normal", "long-running", "stderr-progress"].includes(scenario)) setInterval(() => {}, 1000);
 }

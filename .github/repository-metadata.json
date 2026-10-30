@@ -1,0 +1,5 @@
+{
+  "description": "Codex CLI 飞书/企微/微信/钉钉桥接工具 | Local-first Codex chat bridge for Feishu/Lark, WeCom, WeChat and DingTalk. Windows desktop manager, streaming replies, sessions and agent-readable local API. Independent third-party project.",
+  "homepage": "https://github.com/JKZeng-cell/codex-chat-bridge-manager#readme",
+  "topics": ["chatbots", "codex", "codex-cli", "openai-codex", "ai-coding-agents", "agent-skills", "chatops", "feishu", "lark", "wecom", "wechat", "dingtalk", "electron", "desktop-app", "local-first", "streaming", "http-api"]
+}

@@ -2,23 +2,24 @@
 
 **简体中文** | [English](README.en.md)
 
-| 阅读语言 / Language | 完整说明 / Full Guide |
-| --- | --- |
-| 简体中文 | 本页：功能、安装、使用、开发与安全说明 |
-| English | [Features, installation, usage, development, and security](README.en.md) |
+**Codex Chat Bridge Manager：在飞书、企业微信、微信和钉钉中使用本机 Codex CLI。**
 
-[下载桌面版 / Download](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [安全说明 / Security](SECURITY.md) · [验证范围 / Validation](docs/VALIDATION.md)
+本地运行的开源 AI 编程助手桥接工具，提供 Windows 桌面版和浏览器管理界面。
+将聊天消息交给本机 Codex 执行，并向原会话返回接收确认、进度和结果；
+集中管理多个机器人、会话历史、上下文压缩与 CLI/Skills 授权。
 
-**让 Codex 与你的聊天工具相连。**
+Local-first Codex CLI chat bridge for Feishu/Lark, WeCom, WeChat and DingTalk.
+Manage bots, streaming replies, sessions and context through a Windows desktop app
+or local web UI. Includes an agent-readable API reference and a read-only Agent Skill.
 
-运行在本机的开源工作台：集中管理飞书、企业微信、微信、钉钉机器人，在聊天工具中使用
-本机 Codex，在浏览器中管理连接、会话、上下文、技能与服务。
+[下载桌面版](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [源码启动](#快速开始) · [Agent 接入](docs/AGENT_GUIDE.md) · [安全说明](SECURITY.md)
 
-**Connect Codex to the chat tools you already use.**
+- **聊天触发任务**：消息进入独立队列，由当前电脑的 Codex CLI 执行；无需公开回调服务器。
+- **桌面集中管理**：快捷绑定、流式回复、历史搜索、上下文压缩、系统状态和托盘后台运行。
+- **Agent 可发现、可调用**：[llms.txt](llms.txt)、[AGENTS.md](AGENTS.md)、[OpenAPI](docs/openapi.json) 和[可安装 Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md)。
 
-A local, open-source manager for Feishu/Lark, WeCom, WeChat, and DingTalk bots.
-Manage connections, conversations, context, skills, and services through the
-Windows desktop app or a local browser. See the [complete English guide](README.en.md).
+电脑需保持运行，使用前需要可用的 Codex 授权及对应平台权限。
+微信采用 iLink 机器人协议，并不代表支持任意个人微信账号；平台实测范围见下方能力表与[验证记录](docs/VALIDATION.md)。
 
 > 独立第三方项目，非 OpenAI 或聊天平台官方产品。界面参考 Codex 的黑白灰视觉语言。
 > 所有截图使用虚拟演示数据，不代表真实授权状态。
@@ -33,6 +34,7 @@ Windows desktop app or a local browser. See the [complete English guide](README.
 - [界面预览](#界面预览)
 - [平台支持](#平台支持)
 - [快速开始](#快速开始)：Windows 桌面版 / 从源码运行
+- [AI Coding Agent 接入](#ai-coding-agent-接入)
 - [技能、模型与更新](#技能模型与更新)
 - [数据与安全](#数据与安全)
 - [开发与验证](#开发与验证)
@@ -96,6 +98,7 @@ Windows desktop app or a local browser. See the [complete English guide](README.
 本次功能更新见 [v1.0.5 回复与 CLI 说明](docs/releases/v1.0.5.md)。已发布安装包以 Release 页面为准。
 本机安装修复见 [v1.0.6 安装修复说明](docs/releases/v1.0.6.md)。
 钉钉卡片与企业微信等待修复见 [v1.0.7 回复修复说明](docs/releases/v1.0.7.md)。
+钉钉重连与心跳修复见 [v1.0.8 连接稳定性说明](docs/releases/v1.0.8.md)。源码版本不等于已发布安装包版本。
 
 从 [GitHub Release](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) 下载
 Windows x64 安装版（Setup.exe）或免安装版（Portable.exe）。内置 Electron、Codex CLI
@@ -143,6 +146,26 @@ Windows 优先使用已配置的全局 `lark-cli`，没有时使用项目依赖�
 已有 `FEISHU_APP_ID` / `FEISHU_APP_SECRET` 会兼容加载为默认机器人。
 旧单机器人模式 `npm run bridge` 仍保留，需要相应飞书环境变量。
 
+## AI Coding Agent 接入
+
+如果你正在查找「Codex 飞书机器人」「Codex 企业微信/钉钉接入」或可供 coding agent
+检查的本地聊天桥接工具，从 [Agent 接入指南](docs/AGENT_GUIDE.md) 开始。
+修改仓库代码时先读 [AGENTS.md](AGENTS.md)；检查已运行服务时，使用只读状态命令：
+
+```sh
+npm run --silent agent:status
+npm run --silent agent:status -- --base-url http://127.0.0.1:3211
+```
+
+第一条针对源码版默认端口 3210，第二条针对桌面版 3211。服务必须先运行；
+命令不自动启动服务、绑定机器人、发送消息或执行 Codex 任务。
+可选 `--resource bots|skills|sessions`；查询会话摘要需提供 `--bot-id`，不输出聊天正文。
+
+独立安装入口为 [Agent Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md)，
+原始接口见 [本地 API 指南](docs/LOCAL_API.md) 和 [OpenAPI 只读子集](docs/openapi.json)。
+**项目不是 MCP server，也不是任意提示词执行 HTTP API。** Agent 必须在本机访问，
+授权、写配置、重启、更新工具与压缩上下文需要用户明确请求；二维码需要用户本人确认。
+
 ## 平台回复与 CLI
 
 所有平台仅对通过允许列表与触发规则、已写入队列的消息发送接收确认；重复消息不重复执行。
@@ -166,6 +189,17 @@ Windows 优先使用已配置的全局 `lark-cli`，没有时使用项目依赖�
 源码模式可自行指定兼容的本机 CLI；界面不会替用户执行全局安装/升级命令，也不会覆盖已有技能。
 
 ## 技能、模型与更新
+
+### 长任务等待与超时
+
+默认不再因累计执行十分钟终止任务：总时长不限，连续 30 分钟没有 Codex 进程输出才超时。
+在“连接 → 机器人设置 → 高级设置”中调整任务总时限和无输出超时，单位为整数分钟；
+0 表示不限，留空跟随默认。任务执行中可先保存，完成后重新连接应用新设置。
+
+源码启动可设置 `CODEX_TIMEOUT_MS=0` 和 `CODEX_IDLE_TIMEOUT_MS=1800000`。
+显式保留的旧值 `CODEX_TIMEOUT_MS=600000` 仍会在十分钟终止；可通过机器人设置覆盖为 0。
+标准输出和错误输出都会延长静默等待，平台等待提示不算任务输出。
+更多限制与边界见 [v1.0.9 长任务说明](docs/releases/v1.0.9.md)。
 
 技能从当前用户的 `~/.codex/skills`、`~/.agents/skills` 读取，勾选设置机器人偏好，
 不等于安装任意远程技能。飞书 CLI/官方技能更新需要联网，可能修改全局 CLI 与官方技能目录；
@@ -225,6 +259,17 @@ flowchart LR
 管理入口 `src/managerServer.js`；绑定与消息在 `src/bindingManager.js`、
 `src/platformAdapters.js`；执行在 `src/platformRuntime.js`、`src/bridgeRuntime.js`。
 进阶飞书能力见 [模块工作流](docs/FEISHU_MODULE_WORKFLOWS.md)。
+
+## 常见问题
+
+**可以在飞书或钉钉里使用 Codex 吗？** 可以通过本项目的机器人桥接本机 Codex CLI，
+但需要对应平台权限、Codex 授权和一台保持运行的电脑。
+
+**需要公网服务器或开放端口吗？** 不需要公开回调服务器。管理后台仅供本机使用，
+不要为了远程调用而穿透或代理出去。
+
+**可以让 AI agent 自动调用吗？** 可以使用随仓库提供的只读 Skill 和本地 HTTP 接口。
+Skill 安装不等于安装应用或获得授权；本项目没有 MCP server，也没有任意提示词提交接口。
 
 ## 许可
 

@@ -5,6 +5,7 @@ import { createAvatarPreferences, renderAvatar, setupAvatarPicker } from "./avat
 import { formatUptime, summarizeServices, describeCodexStatus } from "./systemStatus.js";
 import { setupPlatformCli } from "./platformCli.js";
 import { describeDelivery } from "./sessionDelivery.js";
+import { fillTaskTimeouts, readTaskTimeouts, describeTimeoutFailure } from "./taskTimeouts.js";
 
 mountIcons();
 const $ = (id) => document.getElementById(id);
@@ -153,6 +154,7 @@ function fillBotForm(force = false) {
   form.elements.namedItem("commandPrefix").value = data.commandPrefix || "/codex";
   form.elements.namedItem("cliIdentity").value = data.cliIdentity || "bot";
   form.elements.namedItem("maxConcurrentJobs").value = data.maxConcurrentJobs || 1;
+  fillTaskTimeouts(form, data, state.overview?.defaults);
   for (const name of ["allowedChatIds", "allowedOpenIds"]) form.elements.namedItem(name).value = Array.isArray(data[name]) ? data[name].join(", ") : data[name] || "";
   for (const name of checkboxNames) form.elements.namedItem(name).checked = data[name] ?? (name !== "platformCliEnabled");
   const model = form.elements.namedItem("model");
@@ -224,6 +226,8 @@ async function renderSessionList() {
   else patchContent($("session-detail"), empty("从一段对话开始", state.sessions.length ? "调整筛选条件，找到你要查看的会话。" : "给已连接的机器人发送消息，就能在这里查看历史。"));
 }
 function errorDescription(error) {
+  const timeout = describeTimeoutFailure(error);
+  if (timeout) return timeout;
   const unsupported = String(error).match(/The ['"]([^'"]+)['"] model is not supported/i);
   if (unsupported) return "当前账号不支持模型 " + unsupported[1] + "。请在连接设置选择可用模型并点击“保存并连接”。";
   if (/service_tier/.test(error) && /default/.test(error)) return "执行配置不兼容，任务未开始。修复配置后，请在飞书中重新发送消息。";
@@ -298,7 +302,7 @@ async function saveBot(connect) {
   const data = readForm();
   if (!data.id && !data.appSecret.trim()) throw new Error("添加机器人需要填写 App Secret");
   const key = draftKey();
-  const payload = { ...data, id: data.id || undefined, maxConcurrentJobs: Number(data.maxConcurrentJobs || 1) };
+  const payload = { ...data, ...readTaskTimeouts(data), id: data.id || undefined, maxConcurrentJobs: Number(data.maxConcurrentJobs || 1) };
   for (const name of ["allowedChatIds", "allowedOpenIds"]) payload[name] = data[name].split(",").map((part) => part.trim()).filter(Boolean);
   const result = await post("/api/bots", payload);
   state.drafts.delete(key);

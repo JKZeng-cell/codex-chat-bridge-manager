@@ -2,24 +2,22 @@
 
 [简体中文](README.md) | **English**
 
-| Language / 阅读语言 | Full Guide / 完整说明 |
-| --- | --- |
-| 简体中文 | [功能、安装、使用、开发与安全说明](README.md) |
-| English | This page: features, installation, usage, development, and security |
+**Codex Chat Bridge Manager: use your local Codex CLI from Feishu/Lark, WeCom, WeChat and DingTalk.**
 
-[Download / 下载桌面版](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [Security / 安全说明](SECURITY.md) · [Validation / 验证范围](docs/VALIDATION.md)
+An open-source, local-first AI coding agent chat bridge with a Windows desktop app
+and local web UI. Route chat requests to Codex CLI on your computer, return progress
+and results to the conversation, and manage multiple bots, history, context
+compression, platform CLI authorization and skills in one place.
 
-**Connect Codex to the chat tools you already use.**
+[Download desktop app](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [Quick start](#quick-start) · [Agent integration](docs/AGENT_GUIDE.md) · [Security](SECURITY.md)
 
-A local, open-source workspace for Feishu/Lark, WeCom, WeChat, and DingTalk bots.
-Use local Codex through chat and manage connections, history, context, skills,
-and services through the Windows desktop app or a local browser.
+- **Chat to Codex:** isolated queues and conversation threads, with no public callback server required.
+- **Desktop management:** quick binding, streaming replies, searchable history, context compression, health checks and tray background mode.
+- **Agent discovery and use:** [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), [OpenAPI](docs/openapi.json) and an [installable Agent Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md).
 
-**让 Codex 与你的聊天工具相连。**
-
-运行在本机的开源管理工具，支持飞书、企业微信、微信和钉钉机器人。
-通过 Windows 桌面应用或本地浏览器管理连接、会话、上下文、技能与服务。
-阅读[完整中文说明](README.md)。
+Your computer must stay running. A usable Codex authorization and platform
+permissions are required. WeChat uses the iLink bot protocol, not arbitrary personal
+WeChat accounts. See the capability table and [validation scope](docs/VALIDATION.md).
 
 > Independent third-party project, not an official OpenAI or chat-platform product.
 > The interface is inspired by Codex's neutral visual language.
@@ -34,6 +32,7 @@ and services through the Windows desktop app or a local browser.
 - [Screenshots](#screenshots)
 - [Platform capabilities](#platform-capabilities)
 - [Quick start](#quick-start): Windows desktop app / Run from source
+- [AI coding agent integration](#ai-coding-agent-integration)
 - [Skills, models, and updates](#skills-models-and-updates)
 - [Data and security](#data-and-security)
 - [Development and validation](#development-and-validation)
@@ -103,6 +102,7 @@ The application UI is currently Chinese; project introductions are bilingual.
 See the [v1.0.5 replies and CLI notes](docs/releases/v1.0.5.md). The Release page is authoritative for published packages.
 Local installer repairs are documented in the [v1.0.6 notes](docs/releases/v1.0.6.md).
 See the [v1.0.7 reply repair notes](docs/releases/v1.0.7.md) for DingTalk/WeCom delivery changes.
+See [v1.0.8 connection stability](docs/releases/v1.0.8.md) for DingTalk heartbeat/reconnect fixes. Source and published installer versions may differ.
 
 Download the Windows x64 Setup.exe or Portable.exe from
 [GitHub Releases](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest).
@@ -164,6 +164,29 @@ No `.env` is needed for an empty manager. Advanced users can copy
 settings seed a compatible default bot. The original `npm run bridge`
 single-bot mode remains available and requires Feishu settings.
 
+## AI Coding Agent Integration
+
+Looking for a Codex Feishu bot, WeCom/DingTalk integration, or a local chat bridge
+that a coding agent can inspect? Start with the [agent integration guide](docs/AGENT_GUIDE.md).
+For repository changes, read [AGENTS.md](AGENTS.md). For an already running manager:
+
+```sh
+npm run --silent agent:status
+npm run --silent agent:status -- --base-url http://127.0.0.1:3211
+```
+
+The default is source-mode port 3210; desktop mode uses 3211. The read-only command
+does not start services, authorize accounts, send messages or execute Codex tasks.
+Use `--resource bots|skills|sessions`; sessions require `--bot-id` and return
+metadata without conversation text.
+
+An [installable Agent Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md),
+[local API guide](docs/LOCAL_API.md) and [read-only OpenAPI subset](docs/openapi.json)
+provide machine-readable entry points. **This is not an MCP server or an HTTP API
+for submitting arbitrary prompts.** Local access is required. Binding, authorization,
+configuration writes, service restarts, updates and compression require an explicit
+user request; a person must complete QR authorization.
+
 ## Replies And Platform CLIs
 
 Only messages that pass allowlists/trigger rules and enter the persisted queue receive
@@ -197,6 +220,18 @@ installation. Source mode permits explicit compatible binaries. Global installat
 commands and changes to user skill directories are not automatically executed.
 
 ## Skills, Models, And Updates
+
+### Long-Running Tasks And Timeouts
+
+The default total runtime is unlimited, with a 30-minute limit on consecutive time
+without Codex stdout/stderr. Configure both per bot under connection advanced
+settings. Whole minutes only: 0 disables a limit, blank inherits the default.
+Save while busy, then reconnect when idle to apply changes without interrupting work.
+
+Source mode accepts `CODEX_TIMEOUT_MS=0` and `CODEX_IDLE_TIMEOUT_MS=1800000`.
+Explicit legacy `CODEX_TIMEOUT_MS=600000` still means ten minutes; a bot-specific
+total limit of 0 overrides it. Outbound chat waiting messages do not reset idle
+tracking. See [v1.0.9 long-task notes](docs/releases/v1.0.9.md) for limitations.
 
 Skills are discovered under the current user's `~/.codex/skills` and
 `~/.agents/skills`. Selecting them sets bot preferences, not arbitrary remote
@@ -265,6 +300,19 @@ The frontend in `src/public/` is native HTML/CSS/JavaScript with no build step.
 `src/bindingManager.js` and `src/platformAdapters.js` handle integrations.
 `src/platformRuntime.js` and `src/bridgeRuntime.js` manage execution.
 See the [Feishu module guide](docs/FEISHU_MODULE_WORKFLOWS.md) for advanced workflows.
+
+## FAQ
+
+**Can I use Codex from Feishu or DingTalk?** Yes, through this project's bot
+adapters and your local Codex CLI, subject to account permissions, Codex
+authorization and a computer that stays running.
+
+**Do I need a public callback server?** No. The manager is local-only; do not
+expose it through port forwarding, a reverse proxy or a tunnel.
+
+**Can a coding agent call it?** Use the read-only Skill or documented local HTTP
+API. Installing the Skill does not install the app or grant authorization. There
+is no MCP server or arbitrary-prompt submission endpoint.
 
 ## License
 

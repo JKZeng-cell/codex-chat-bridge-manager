@@ -3,6 +3,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolveFeishuCliBin } from "./feishuCli.js";
 import { platformCliDirectory } from "./platformCli.js";
+import { timeoutMs, resolveBotTimeouts, DEFAULT_TASK_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS } from "./runTimeouts.js";
 
 function readRequired(name) {
   const value = process.env[name]?.trim();
@@ -192,7 +193,8 @@ export function loadManagerConfig() {
       addDirs: readCsv("CODEX_ADD_DIRS").map((item) => path.resolve(item)),
       skipGitRepoCheck: readBoolean("CODEX_SKIP_GIT_REPO_CHECK", true),
       ephemeral: sessionThreadsEnabled ? false : readBoolean("CODEX_EPHEMERAL", true),
-      timeoutMs: readNumber("CODEX_TIMEOUT_MS", 600000),
+      timeoutMs: timeoutMs(process.env.CODEX_TIMEOUT_MS, DEFAULT_TASK_TIMEOUT_MS, "CODEX_TIMEOUT_MS"),
+      idleTimeoutMs: timeoutMs(process.env.CODEX_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS, "CODEX_IDLE_TIMEOUT_MS"),
       extraArgs: readJsonArray("CODEX_EXTRA_ARGS_JSON")
     },
     runtime: {
@@ -290,6 +292,7 @@ export function buildRuntimeConfigFromBot(bot, managerConfig = loadManagerConfig
     },
     codex: {
       ...managerConfig.codex,
+      ...resolveBotTimeouts(bot, managerConfig.codex),
       addDirs: [...managerConfig.codex.addDirs,
         ...(["wecom", "dingtalk"].includes(bot.platform) && bot.platformCliEnabled === true ? [platformCliDirectory(managerConfig, bot)] : [])],
       workdir: path.resolve(withDefault(bot.workdir, managerConfig.codex.workdir)),
