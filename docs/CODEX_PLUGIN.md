@@ -1,5 +1,8 @@
 # Codex 桥接插件 / Codex Chat Bridge Plugin
 
+macOS（Apple 芯片和 Intel）请使用[专用安装与验证说明](MACOS.md)。Windows 的跟随启动脚本不适用于 Mac。
+For macOS on Apple silicon or Intel, use the [macOS installation guide](MACOS.md#english).
+
 ## 中文
 
 这是直接安装到 Codex 的第三方原生插件，不是 Electron 管理器的远程控制面板。两者可以单独安装、启动、退出和使用。插件从空连接列表开始，不读取、复制或迁移桌面版的机器人凭据、权限或聊天记录。要同时使用两版，请绑定不同的机器人；同一个平台机器人不应由两个接收端同时监听。

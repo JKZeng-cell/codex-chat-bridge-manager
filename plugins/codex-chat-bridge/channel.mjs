@@ -14,6 +14,21 @@ export function profileDirectory(env = process.env) {
 const mac = (key, text) => crypto.createHmac("sha256",key).update(text).digest("hex");
 const equal = (a,b) => typeof a === "string" && /^[a-f0-9]{64}$/.test(a) && crypto.timingSafeEqual(Buffer.from(a),Buffer.from(b));
 
+// macOS has a small sockaddr_un.sun_path. Keep the same private address for
+// shell and Finder launches even when their TMPDIR values differ.
+export async function macSocketPath(name, {root="/tmp", uid=process.getuid()} = {}) {
+  if (!/^codex-bridge-[a-f0-9]{32}$/.test(name)) throw new Error("Invalid bridge socket name");
+  const dir = path.join(root, "codex-chat-bridge-" + uid);
+  try { await fs.mkdir(dir, {mode:0o700}); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const stat = await fs.lstat(dir);
+  if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0)
+    throw new Error("插件通信目录权限不安全，请检查当前用户的临时目录。");
+  const socket = path.join(dir, name + ".sock");
+  if (Buffer.byteLength(socket) > 103) throw new Error("插件通信目录路径过长。");
+  return socket;
+}
+
 export async function privateChannel(profile, { create = true } = {}) {
   const file = path.join(profile, "ipc.key");
   if (create) await fs.mkdir(profile, {recursive:true,mode:0o700});
@@ -35,6 +50,7 @@ export async function privateChannel(profile, { create = true } = {}) {
   if (!key) throw new Error("插件运行时目录尚未就绪");
   const name = "codex-bridge-" + mac(key, "local-ipc-address").slice(0,32);
   const socketPath = process.platform === "win32" ? "\\\\.\\pipe\\" + name :
+    process.platform === "darwin" ? await macSocketPath(name) :
     process.platform === "linux" ? "\0" + name : path.join(os.tmpdir(), name + ".sock");
   const used = new Map();
   function authenticate(req,res) {

@@ -2,11 +2,11 @@
   "mcpServers": {
     "chat-bridge": {
       "type": "stdio",
-      "command": "node",
-      "args": ["./server.mjs"],
+      "command": "/bin/sh",
+      "args": ["./macos/launch.sh"],
       "cwd": ".",
       "tool_timeout_sec": 150,
-      "env_vars": ["CODEX_HOME", "CODEX_CHAT_BRIDGE_CHILD", "CODEX_CHAT_BRIDGE_AUTOSTART", "CODEX_CHAT_BRIDGE_CODEX_BIN"]
+      "env_vars": ["CODEX_HOME", "CODEX_CHAT_BRIDGE_CHILD", "CODEX_CHAT_BRIDGE_AUTOSTART", "CODEX_CHAT_BRIDGE_CODEX_BIN", "CODEX_CHAT_BRIDGE_NODE", "CODEX_BRIDGE_PYTHON", "CODEX_BRIDGE_WHISPER_MODEL", "FEISHU_CLI_BIN", "WECOM_CLI_BIN", "DINGTALK_CLI_BIN"]
     }
   }
 }

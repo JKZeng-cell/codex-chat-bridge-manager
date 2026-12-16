@@ -1,6 +1,6 @@
 {
   "name": "codex-chat-bridge",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Scan to chat with Codex over Feishu, WeCom, WeChat or DingTalk. Manage private conversations, models, skills and access in the Codex sidebar.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

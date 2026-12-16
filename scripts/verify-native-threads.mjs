@@ -14,7 +14,7 @@ import { prepareNativeChat, withNativeClient } from "../src/nativeChat.js";
 import { navigate, submit } from "../src/remoteSessions.js";
 
 const run = promisify(execFile);
-const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-native-threads-"));
+const tmp = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "bridge-native-threads-"));
 const home = path.join(tmp, "home"), workdir = path.join(tmp, "work");
 await fs.mkdir(home); await fs.mkdir(workdir);
 const seen = [];

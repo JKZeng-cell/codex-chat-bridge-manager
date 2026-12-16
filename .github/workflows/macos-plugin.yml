@@ -1,0 +1,51 @@
+name: Verify macOS plugin
+on:
+  push:
+    branches: [plugin-macos]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Native plugin on ${{ matrix.cpu }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            cpu: arm64
+          - os: macos-15-intel
+            cpu: x64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.cpu }}
+      - name: Use an isolated local profile
+        run: |
+          node -e 'require("node:assert/strict").equal(process.arch, "${{ matrix.cpu }}")'
+          mkdir -p "$RUNNER_TEMP/bridge profile"
+          printf 'CODEX_HOME=%s/bridge profile\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf '%s/node_modules/.bin\n' "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm audit --omit=dev --audit-level=moderate
+      - name: Check entry point, IPC isolation, discovery and worker lifecycle
+        run: |
+          codex --version
+          /bin/sh -n plugins/codex-chat-bridge/macos/launch.sh
+          cmp scripts/macos-plugin.mcp.json plugins/codex-chat-bridge/.mcp.json
+          node --test test/macosPlugin.test.js test/pluginCodexExecutable.test.js test/pluginLifecycle.test.js
+      - name: Install, discover the sidebar and initialize the CLI without a login
+        run: |
+          /bin/sh plugins/codex-chat-bridge/macos/launch.sh install
+          node scripts/verify-plugin.mjs
+          /bin/sh plugins/codex-chat-bridge/macos/launch.sh doctor
+          /bin/sh plugins/codex-chat-bridge/macos/launch.sh release
+      - name: Exercise native Codex conversations against a loopback fixture
+        if: ${{ !cancelled() }}
+        run: node scripts/verify-native-threads.mjs "$(command -v codex)"

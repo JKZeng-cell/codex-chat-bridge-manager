@@ -4,7 +4,13 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const isFile = async file => fs.stat(file).then(s => s.isFile(), () => false);
+async function isFile(file) {
+  try {
+    if (!(await fs.stat(file)).isFile()) return false;
+    if (process.platform !== "win32") await fs.access(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
 const packageCli = /\\OpenAI\.Codex_\d+(?:\.\d+){3}_(?:x64|x86|arm64|neutral)__2p2nqsd0c76g0\\app\\resources\\codex\.exe$/i;
 const native = cliBin => ({cliMode:"global", cliBin});
 
@@ -26,6 +32,14 @@ async function registeredCodex(env) {
 export function createPluginCodexResolver({env=process.env,platform=process.platform,exists=isFile,registered=registeredCodex,node=process.execPath}={}) {
   const windows=platform==="win32", paths=windows?path.win32:path.posix, filename=windows?"codex.exe":"codex";
   const dirs=(env.PATH||env.Path||"").split(paths.delimiter).map(p=>p.replace(/^"(.*)"$/,"$1")).filter(p=>paths.isAbsolute(p));
+  if (platform === "darwin") {
+    // Finder launches need not inherit shell startup files or Homebrew's PATH.
+    const home = env.HOME && paths.isAbsolute(env.HOME) ? env.HOME : null;
+    dirs.push("/Applications/Codex.app/Contents/Resources");
+    if (home) dirs.push(paths.join(home, "Applications/Codex.app/Contents/Resources"));
+    dirs.push("/opt/homebrew/bin", "/usr/local/bin");
+    if (home) dirs.push(paths.join(home, ".local/bin"), paths.join(home, ".volta/bin"));
+  }
   const pin=env.CODEX_CHAT_BRIDGE_CODEX_BIN, storeFile=p=>windows && packageCli.test(paths.normalize(p));
   let cached, flight;
   async function currentPackage() {
