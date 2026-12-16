@@ -22,6 +22,25 @@ test("native streams replace snapshots, serialize writes and cannot overwrite th
   assert.deepEqual(writes, [{ text: "收到，正在处理…", finish: false }, { text: "partial 9", finish: false }, { text: "final answer", finish: true }]);
 });
 
+test("replace streams coalesce public phases, protect questions and resume after the user responds",async()=>{
+  const writes = [];
+  const replies = createPlatformReplies({streamingMode:"replace",async reply(text){writes.push(text);}}, {intervalMs:1,heartbeatMs:10});
+  await replies.acknowledge(false);
+  replies.started("正在连接 Codex");
+  replies.onEvent({type:"item.started",item:{type:"mcpToolCall",arguments:"secret details"}});
+  replies.onEvent({type:"item.updated",item:{type:"agent_message",phase:"commentary",text:"secret details"}});
+  await pause();
+  assert.match(writes.at(-1),/正在调用工具/);
+  await replies.ask("补充要求");
+  await pause();
+  assert.equal(writes.at(-1),"补充要求");
+  replies.onEvent({type:"input.resolved"});
+  await pause();
+  assert.match(writes.at(-1),/继续处理/);
+  await replies.finish("ok");
+  assert.doesNotMatch(writes.join(""),/secret/);
+});
+
 test("append transports only send stable segments once and suppress an identical final reply", async () => {
   const writes = [];
   const replies = createPlatformReplies({ streamingMode: "append", async reply(text) { writes.push(text); } }, { intervalMs: 2 });

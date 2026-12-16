@@ -65,6 +65,6 @@ test("compiled NSIS preflight preserves parameters and cleans relocated temporar
     assert.equal(fs.existsSync(report), false, "Low-space setup must not enter the install section.");
   } finally {
     assert.ok(path.resolve(root).startsWith(path.resolve(base) + path.sep));
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

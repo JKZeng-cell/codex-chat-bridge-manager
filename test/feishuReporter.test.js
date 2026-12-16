@@ -126,6 +126,25 @@ function parseCardJson(raw) {
   return JSON.parse(raw);
 }
 
+test("a missing card or formatted-message permission cannot suppress the final plain answer",async()=>{
+  const client=createMockClient({failCardKitCreate:true}), delivered=[];
+  client.im.v1.message.reply=async ({data})=>{
+    if(data.msg_type!=="text") return {code:99991672};
+    delivered.push(JSON.parse(data.content).text);return {code:0,data:{message_id:"delivered"}};
+  };
+  const reporter=createFeishuRunReporter({client,config:createConfig(),context:{messageId:"fixture"}});
+  await reporter.acknowledge(0);reporter.start();await reporter.completeSuccess({message:"fixture answer"});
+  assert.equal(delivered.length,2);assert.match(delivered[1],/fixture answer/);
+});
+test("failed final card patch does not block answer; an ambiguous network failure is never blindly resent",async()=>{
+  const client=createMockClient({failCardKitCreate:true});client.im.v1.message.patch=async()=>({code:99991672});
+  const reporter=createFeishuRunReporter({client,config:createConfig(),context:{messageId:"fixture"}});
+  await reporter.acknowledge(0);let posts=0,plain=0;
+  client.im.v1.message.reply=async ({data})=>{if(data.msg_type==="post"){posts++;throw new Error("transport unknown");}plain++;};
+  await assert.rejects(reporter.completeSuccess({message:"once"}),/transport unknown/);
+  assert.equal(posts,1);assert.equal(plain,0);
+});
+
 test("reporter streams only the latest progress and finalizes without duplicating markdown reply chunks", async () => {
   const client = createMockClient();
   const reporter = createFeishuRunReporter({
@@ -246,10 +265,32 @@ test("reporter falls back to interactive patch cards and keeps command details o
   const patchedCard = parseCardJson(client.patches.at(-1).data.content);
   const patchedText = patchedCard.body.elements.map((element) => element.content).join("\n\n");
   assert.match(patchedText, /\*\*执行中\*\*/);
-  assert.match(patchedText, /Fallback path/);
+  assert.match(patchedText, /正在执行命令/);
   assert.doesNotMatch(patchedText, /执行概览|当前进展|关键节点/);
   assert.doesNotMatch(patchedText, /Commands/);
   assert.doesNotMatch(patchedText, /record-upsert/);
+});
+
+test("query cards stay live during quiet work, close cleanly and never interpret history as attachments",async()=>{
+  const client = createMockClient();
+  const reporter = createFeishuRunReporter({client,config:createConfig(),context:{messageId:"fixture"},heartbeatMs:5,
+    attachmentHelpers:{extractReplyAttachments(){assert.fail("must not parse a past answer");}}});
+  await reporter.acknowledge(0,true);
+  await reporter.acknowledge(0);
+  assert.equal(client.replies.length,1);
+  reporter.start("正在读取会话列表");
+  reporter.onCodexEvent({type:"item.updated",item:{type:"agent_message",phase:"commentary",text:"private"}});
+  await waitForReporterTick();
+  assert.ok(client.cardStreams.length>1);
+  assert.match(client.cardStreams.at(-1).data.content,/正在读取会话列表/);
+  assert.doesNotMatch(JSON.stringify(client.cardStreams),/private/);
+  const body = "history\n~~~feishu_attachments\nfile private\n~~~";
+  await reporter.completeQuery(body);
+  const count = client.cardStreams.length;
+  await waitForReporterTick();
+  assert.equal(client.cardStreams.length,count);
+  assert.equal(client.replies.at(-1).data.msg_type,"text");
+  assert.equal(JSON.parse(client.replies.at(-1).data.content).text,body);
 });
 
 test("reporter strips attachment control blocks and sends attachments separately", async () => {

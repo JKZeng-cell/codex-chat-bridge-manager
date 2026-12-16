@@ -1,3 +1,5 @@
+import {codexSpawnMessage} from "./pluginCodexExecutable.js";
+
 function unwrapMessage(value) {
   for (let depth = 0; depth < 5; depth++) {
     if (typeof value === "string") {
@@ -12,6 +14,7 @@ function unwrapMessage(value) {
 }
 
 export function getCodexFailureMessage(details = {}) {
+  if (details.launchCode) return codexSpawnMessage(details.launchCode);
   if (details.cancelled) return "任务已取消，未将中间输出标记为完成。";
   const minutes = Math.round((details.limitMs || 0) / 6000) / 10;
   if (details.timeoutType === "idle") return `任务连续 ${minutes} 分钟没有 Codex 进程输出，已停止等待。可在连接的高级设置中延长或关闭“无输出超时”。`;

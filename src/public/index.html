@@ -58,6 +58,8 @@
                   <label class="wide"><span id="app-id-label">App ID</span><input name="appId" placeholder="机器人应用 ID" required autocomplete="off" /></label>
                   <label class="wide"><span id="app-secret-label">App Secret</span><input name="appSecret" type="password" placeholder="留空保留已保存的密钥" autocomplete="new-password" /></label>
                   <label class="wide"><span>模型</span><select name="model" title="选择 Codex 模型"><option value="">跟随默认</option></select></label>
+                  <label><span>推理强度</span><select name="reasoningEffort"><option value="">跟随默认</option></select></label>
+                  <label><span>工作区权限</span><select name="sandbox"><option value="">沿用原设置</option><option value="read-only">只读</option><option value="workspace-write">工作区可写</option></select></label>
                   <label class="wide"><span>工作目录</span><input name="workdir" placeholder="默认沿用环境配置" /></label>
                 </div>
                 <details class="advanced-settings"><summary><span class="disclosure-icon" data-icon="chevron" aria-hidden="true"></span>高级设置<span>触发方式、权限与运行策略</span></summary><div class="advanced-body">
@@ -89,6 +91,20 @@
             </form>
             <div class="connection-aside">
               <section class="surface"><div class="surface-heading"><div><h2>连接状态</h2><p>管理当前机器人的消息服务。</p></div></div><div id="bot-connection-status"></div></section>
+              <section class="surface native-bridge" id="desktop-bridge" hidden>
+                <div class="surface-heading"><h2>电脑模式</h2><span id="desktop-mode-state" class="muted"></span></div>
+                <p id="desktop-mode-summary"></p>
+                <div class="control-row">
+                  <button class="primary-button" id="desktop-mode-change" hidden></button>
+                  <button class="ghost-button" id="desktop-mode-check">检查连接</button>
+                  <button class="text-button" id="desktop-mode-repair" hidden>飞书补授权</button>
+                </div>
+                <small id="desktop-mode-result" role="status"></small>
+                <div class="native-commands" id="desktop-mode-commands" hidden>
+                  <code>/sessions</code><span>查看会话</span><code>/active</code><span>查看进度</span>
+                  <code>/use 1</code><span>选择并续聊</span><code>/new 问题</code><span>新建会话</span>
+                </div>
+              </section>
               <section class="surface" id="feishu-authorization"><div class="surface-heading"><div><h2>飞书授权</h2><p>机器人绑定与用户授权相互独立。授权后可操作文档、日历等。</p></div></div><div class="connection-steps"><span><b>1</b>配置应用</span><span><b>2</b>飞书授权</span></div><div class="control-row"><button class="ghost-button" id="cli-configure"><span class="icon-slot" data-icon="plug" aria-hidden="true"></span>连接 CLI</button><button class="primary-button" id="cli-authorize"><span class="icon-slot" data-icon="shield" aria-hidden="true"></span>去授权</button><button class="text-button" id="cli-cancel" hidden><span class="icon-slot" data-icon="close" aria-hidden="true"></span>取消</button></div><div id="cli-status" class="cli-status"></div></section>
               <section class="surface" id="platform-cli" hidden><div class="surface-heading"><div><h2 id="platform-cli-title">平台 CLI</h2><p>官方工具与技能已内置，授权后即可启用。</p></div></div><div class="control-row"><button class="ghost-button" id="platform-cli-check"><span class="icon-slot" data-icon="refresh" aria-hidden="true"></span>检测</button><button class="primary-button" id="platform-cli-authorize"><span class="icon-slot" data-icon="shield" aria-hidden="true"></span>授权 CLI</button><button class="ghost-button" id="platform-cli-enable" hidden>启用并连接</button><button class="text-button" id="platform-cli-cancel" hidden>取消</button></div><div id="platform-cli-status" class="cli-status" aria-live="polite"></div></section>
               <div class="help-note"><strong>回复方式</strong><p id="platform-reply-help"></p></div>
@@ -106,6 +122,14 @@
               <section class="surface health-surface" aria-labelledby="runtime-health-title"><div class="surface-heading"><h2 id="runtime-health-title">服务运行状态</h2><span class="tool-symbol" data-icon="server" aria-hidden="true"></span></div><div id="runtime-health" aria-live="polite"></div></section>
               <section class="surface health-surface" aria-labelledby="codex-health-title"><div class="surface-heading"><h2 id="codex-health-title">Codex 连接状态</h2><button class="ghost-button" id="check-codex-status"><span class="icon-slot" data-icon="refresh" aria-hidden="true"></span>重新检测</button></div><div id="codex-health" aria-live="polite"></div></section>
             </div>
+            <section class="surface startup-surface" aria-labelledby="startup-title">
+              <div class="surface-heading"><div><h2 id="startup-title">启动设置</h2><p>管理桌面应用的启动方式。</p></div><button class="ghost-button" id="refresh-startup"><span class="icon-slot" data-icon="refresh" aria-hidden="true"></span>重新检测</button></div>
+              <div class="startup-row" id="startup-row" aria-busy="false">
+                <div class="startup-copy"><label for="startup-enabled">开机自启动</label><p id="startup-description">登录 Windows 后自动启动并进入托盘，不影响机器人的自动连接设置。</p></div>
+                <input class="startup-switch" id="startup-enabled" type="checkbox" role="switch" aria-describedby="startup-description startup-status" disabled />
+              </div>
+              <p class="startup-status muted" id="startup-status" role="status" aria-live="polite">正在读取启动设置…</p>
+            </section>
             <section class="surface maintenance-surface"><div class="surface-heading"><div><h2>工具更新</h2><p>飞书 CLI 与官方技能，统一维护。</p></div><button class="ghost-button" data-maintenance="check"><span class="icon-slot" data-icon="refresh" aria-hidden="true"></span>检查更新</button></div><div class="tool-update-list"><div class="tool-update-row"><span class="tool-symbol" data-icon="server" aria-hidden="true"></span><div><h3>飞书 CLI</h3><p id="maintenance-versions" class="muted">尚未检查版本</p></div><button class="primary-button" data-maintenance="update">更新 CLI</button></div><div class="tool-update-row"><span class="tool-symbol" data-icon="layers" aria-hidden="true"></span><div><h3>官方技能</h3><p id="maintenance-skills-status" class="muted">与飞书 CLI 配套的能力扩展</p></div><button class="ghost-button" data-maintenance="skills">同步技能</button></div></div><p id="maintenance-message" class="maintenance-note" role="status" aria-live="polite"></p></section>
             <section class="surface"><div class="surface-heading"><div><h2>服务管理</h2><p>同时管理全部机器人。</p></div></div><div class="control-row"><button class="ghost-button" id="start-all-services"><span class="icon-slot" data-icon="plug" aria-hidden="true"></span>全部连接</button><button class="ghost-button" id="restart-all-services"><span class="icon-slot" data-icon="refresh" aria-hidden="true"></span>全部重启</button><button class="danger-button" id="stop-all-services"><span class="icon-slot" data-icon="unplug" aria-hidden="true"></span>全部断开</button></div><div id="system-status" class="system-status"></div></section>
             <section class="surface logs-surface"><div class="surface-heading"><div><h2>运行日志</h2><p>显示当前机器人的最近活动。</p></div></div><div id="service-logs" class="log-stream"></div></section>
@@ -123,7 +147,13 @@
   <dialog id="bind-dialog" class="bind-dialog" aria-labelledby="bind-title">
     <div class="bind-dialog-heading"><div><h2 id="bind-title">添加连接</h2><span class="muted">让 Codex 与你的聊天工具相连</span></div><button class="icon-button" id="close-bind" aria-label="关闭绑定"><span class="icon-slot" data-icon="close" aria-hidden="true"></span></button></div>
     <div id="binding-platforms"><label class="binding-name-label">连接名称 <span class="muted">可选</span><input id="binding-name" placeholder="例如：我的工作助手" maxlength="80" /></label><div id="platform-options" class="platform-options"></div><div class="bind-manual"><span>已有飞书应用凭证？</span><button class="text-button" id="manual-connection">手动接入</button></div></div>
-    <div id="binding-progress" class="binding-progress" hidden><div id="binding-placeholder" class="binding-placeholder" aria-hidden="true"></div><img id="binding-qr" alt="机器人绑定二维码" width="256" height="256" hidden /><p id="binding-message" role="status" aria-live="polite"></p><small id="binding-expiry" class="muted"></small><small class="binding-permission-note">请在手机上确认。平台可能要求管理员或机器人创建权限。</small><a id="binding-link" target="_blank" rel="noreferrer" class="auth-link" hidden>打开授权页 <span class="icon-slot" data-icon="external" aria-hidden="true"></span></a><button class="ghost-button" id="retry-binding" hidden>重新生成</button><button class="primary-button" id="binding-result" hidden>管理连接</button></div>
+    <div id="binding-progress" class="binding-progress" hidden><div id="binding-placeholder" class="binding-placeholder" aria-hidden="true"></div><img id="binding-qr" alt="机器人绑定二维码" width="256" height="256" hidden /><p id="binding-message" role="status" aria-live="polite"></p><small id="binding-expiry" class="muted"></small>
+      <div id="binding-proof" class="pairing-proof" hidden>
+        <code id="binding-code"></code>
+        <button class="primary-button" id="copy-binding-code">复制首条消息</button>
+        <small class="muted">仅私聊发给此机器人，可将「你好」换成问题。请勿分享。</small>
+      </div>
+      <small class="binding-permission-note" id="binding-permission-note">请在手机上确认。平台可能要求管理员或机器人创建权限。</small><a id="binding-link" target="_blank" rel="noreferrer" class="auth-link" hidden>打开授权页 <span class="icon-slot" data-icon="external" aria-hidden="true"></span></a><button class="ghost-button" id="retry-binding" hidden>重新生成</button><button class="primary-button" id="binding-result" hidden>管理连接</button></div>
   </dialog>
   <dialog id="delete-dialog" aria-labelledby="delete-title"><h2 id="delete-title">移除连接？</h2><p>将断开并移除 <strong id="delete-connection-name"></strong>。历史文件会保留在本机，不会注销平台账号。</p><div class="control-row"><button class="ghost-button" id="cancel-delete">取消</button><button class="danger-button" id="confirm-delete">移除</button></div></dialog>
   <dialog id="update-dialog" aria-labelledby="update-title"><h2 id="update-title">更新 CLI 与飞书技能？</h2><p>官方更新器会更新本机飞书 CLI 及配套 AI 技能。自定义技能不受影响。过程中请勿关闭管理服务，完成后会刷新技能列表。</p><div class="control-row"><button class="ghost-button" id="cancel-update">取消</button><button class="primary-button" id="confirm-update">开始更新</button></div></dialog>

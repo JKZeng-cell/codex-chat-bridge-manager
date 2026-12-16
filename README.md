@@ -1,5 +1,8 @@
 # CODEX第三方对话机器人连接管理器
 
+**桌面版 1.2.0**：[Windows 安装包与便携版](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/tag/v1.2.0) · [更新说明](docs/releases/v1.2.0.md)。
+扫码后按提示验证私聊，直接提问。要访问已有的电脑会话，请在「连接 → 机器人 → 电脑模式」单独确认授权；默认不会开放其他项目。
+
 **简体中文** | [English](README.en.md)
 
 **Codex Chat Bridge Manager：在飞书、企业微信、微信和钉钉中使用本机 Codex CLI。**
@@ -13,6 +16,12 @@ Manage bots, streaming replies, sessions and context through a Windows desktop a
 or local web UI. Includes an agent-readable API reference and a read-only Agent Skill.
 
 [下载桌面版](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [源码启动](#快速开始) · [Agent 接入](docs/AGENT_GUIDE.md) · [安全说明](SECURITY.md)
+
+**独立 Codex 插件：** 安装[原生桥接插件](docs/CODEX_PLUGIN.md)，从支持的侧边栏打开「机器人连接」，或在新对话中说「打开机器人连接面板」。扫码、启停、模型、权限、技能和会话记忆都在插件内管理。不需要安装或启动本项目的 Electron 桌面版；两版可以同时运行，但不共享机器人、凭据或会话映射。
+
+**手机续聊电脑会话：** 在机器人设置中单独授权[电脑模式](docs/CODEX_PLUGIN.md#从手机继续电脑上的会话)，私聊发送 `/sessions`、`/use 1`，然后直接提问。仅授权本人：此模式可读取当前账号的本地会话正文，并使用本机 Codex 的权限和技能。
+
+**扫码开始私聊：** 手机确认后插件自动连接。能识别扫码账号时直接发消息；否则复制侧栏的一次性首条私聊消息，可同时附上问题。之后直接对话，不用填 ID 或反复输入命令前缀。
 
 - **聊天触发任务**：消息进入独立队列，由当前电脑的 Codex CLI 执行；无需公开回调服务器。
 - **桌面集中管理**：快捷绑定、流式回复、历史搜索、上下文压缩、系统状态和托盘后台运行。
@@ -119,6 +128,13 @@ Codex 授权；免安装版同样使用上述数据目录，不将凭据写在�
 退出时仍会保护执行中的任务与工具更新，请先等待完成。系统托盘不可用时，关闭窗口会正常退出，
 不会留下无法恢复的隐藏窗口。安装更新使用独立退出请求，不会把“隐藏到托盘”误当成已经退出。
 
+在「设置 → 启动设置」中可开启或关闭「开机自启动」。默认不会主动开启；开启后在当前用户
+登录 Windows 时启动应用并进入托盘。开关读取 Windows 的真实状态，被系统禁用时会提示。
+这不改变各机器人的「自动连接」设置。浏览器版与源码开发模式不支持修改系统启动项。
+免安装版使用原始 Portable.exe 的位置，不注册临时解压文件；移动、更名或删除前请先关闭
+自启动，移动后可重新开启。此功能从 1.0.10 桌面构建起提供，旧安装包不会自动获得。
+1.0.10 若出现自启动“保存失败”的误报，请升级到 1.0.11 或更高版本；旧名称启动项会在主动保存时处理。
+
 ### 从源码运行
 
 需要 **Node.js 22.12+**（推荐 **24 LTS**）、Git、可用的 Codex 账号或 API 配置，
@@ -163,7 +179,7 @@ npm run --silent agent:status -- --base-url http://127.0.0.1:3211
 
 独立安装入口为 [Agent Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md)，
 原始接口见 [本地 API 指南](docs/LOCAL_API.md) 和 [OpenAPI 只读子集](docs/openapi.json)。
-**项目不是 MCP server，也不是任意提示词执行 HTTP API。** Agent 必须在本机访问，
+**HTTP 管理服务不是 MCP server，也不接受任意提示词执行。** 可选 Codex 插件使用独立的本机 stdio MCP。Agent 必须在本机访问，
 授权、写配置、重启、更新工具与压缩上下文需要用户明确请求；二维码需要用户本人确认。
 
 ## 平台回复与 CLI

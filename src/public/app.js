@@ -6,6 +6,7 @@ import { formatUptime, summarizeServices, describeCodexStatus } from "./systemSt
 import { setupPlatformCli } from "./platformCli.js";
 import { describeDelivery } from "./sessionDelivery.js";
 import { fillTaskTimeouts, readTaskTimeouts, describeTimeoutFailure } from "./taskTimeouts.js";
+import { setupStartupSettings } from "./startupSettings.js";
 
 mountIcons();
 const $ = (id) => document.getElementById(id);
@@ -143,6 +144,17 @@ function readForm() {
   return data;
 }
 function draftKey() { return state.creating ? "__new__" : state.selectedBotId; }
+function fillEfforts(value = "") {
+  const field = form.elements.namedItem("reasoningEffort");
+  const model = state.overview?.models?.find(entry=>entry.id===form.elements.namedItem("model").value);
+  const labels = {low:"低",medium:"中",high:"高",xhigh:"极高"};
+  field.replaceChildren(new Option("跟随默认",""));
+  for (const [key,label] of Object.entries(labels)) {
+    if (!model?.efforts?.length || model.efforts.includes(key) || key===value) field.add(new Option(label,key));
+  }
+  field.value=value;
+}
+form.elements.namedItem("model").addEventListener("change",()=>fillEfforts());
 function fillBotForm(force = false) {
   const key = draftKey();
   if (!force && state.formKey === key) return;
@@ -156,6 +168,12 @@ function fillBotForm(force = false) {
   form.elements.namedItem("maxConcurrentJobs").value = data.maxConcurrentJobs || 1;
   fillTaskTimeouts(form, data, state.overview?.defaults);
   for (const name of ["allowedChatIds", "allowedOpenIds"]) form.elements.namedItem(name).value = Array.isArray(data[name]) ? data[name].join(", ") : data[name] || "";
+  form.dataset.revision = bot.updatedAt || "";
+  for (const name of ["appId","allowedChatIds","allowedOpenIds"]) {
+    const input = form.elements.namedItem(name);
+    input.readOnly = Boolean(window.desktopBridge && bot.quickPrivate);
+    input.title = input.readOnly ? "本人私聊与已验证身份绑定，更换身份请重新绑定。" : "";
+  }
   for (const name of checkboxNames) form.elements.namedItem(name).checked = data[name] ?? (name !== "platformCliEnabled");
   const model = form.elements.namedItem("model");
   const models = state.overview?.models || [];
@@ -163,6 +181,10 @@ function fillBotForm(force = false) {
   for (const entry of models) model.add(new Option(entry.label, entry.id));
   if (data.model && !models.some((entry) => entry.id === data.model)) model.add(new Option(data.model + "（当前配置）", data.model));
   model.value = data.model || "";
+  fillEfforts(data.reasoningEffort);
+  const sandbox = form.elements.namedItem("sandbox");
+  sandbox.options[0].textContent = bot.quickPrivate ? "默认只读" : "沿用环境配置";
+  sandbox.value=data.sandbox || (state.creating ? "read-only" : "");
   $("editor-title").textContent = state.creating ? "添加机器人" : "机器人设置";
   $("draft-label").hidden = !draft;
 }
@@ -195,7 +217,9 @@ function renderSystem() {
   patchContent($("system-status"), metadataRows(rows.slice(0, 3)) + '<details class="runtime-paths" data-persist-key="runtime-paths"><summary>存储与工作目录</summary>' + metadataRows(rows.slice(3)) + '</details>');
   patchContent($("service-logs"), selectedBot()?.logs?.length ? [...selectedBot().logs].reverse().map((log) => '<article class="log-entry"><time>' + escapeHtml(formatTime(log.timestamp)) + "</time><strong>" + escapeHtml(log.level || log.state || "info") + "</strong> " + escapeHtml(log.message || log.state || "") + "</article>").join("") : empty("暂无运行日志", "连接机器人后，可在这里查看活动记录"));
 }
+function isDirect(session) { return session.chatType==="p2p" || session.sessionKey.startsWith("p2p:"); }
 function sessionTitle(session) {
+  if (session.title) return session.title;
   const first = (session.history || []).find((entry) => entry.userPrompt?.trim());
   return first?.userPrompt?.replace(/\s+/g, " ").slice(0, 46) || (session.sessionKey?.startsWith("p2p:") ? "私聊" : "群聊");
 }
@@ -220,7 +244,7 @@ async function renderSessionList() {
   }
   patchContent($("session-list"), sessions.length ? sessions.map((session) => {
     const latest = session.history?.at(-1);
-    return '<button class="session-card ' + (session.sessionKey === state.selectedSessionKey ? "active" : "") + '" data-session-key="' + escapeHtml(session.sessionKey) + '" aria-pressed="' + (session.sessionKey === state.selectedSessionKey) + '"><div class="session-card-head"><strong>' + escapeHtml(sessionTitle(session)) + "</strong>" + status(latest?.status || "idle") + "</div><p>" + escapeHtml(latest?.responseSummary || latest?.userPrompt || "暂无消息") + '</p><footer><span>' + (session.sessionKey.startsWith("p2p:") ? "私聊" : "群聊") + " · " + (session.history?.length || 0) + " 次对话</span><time>" + escapeHtml(formatTime(session.updatedAt, true)) + "</time></footer></button>";
+    return '<button class="session-card ' + (session.sessionKey === state.selectedSessionKey ? "active" : "") + '" data-session-key="' + escapeHtml(session.sessionKey) + '" aria-pressed="' + (session.sessionKey === state.selectedSessionKey) + '"><div class="session-card-head"><strong>' + escapeHtml(sessionTitle(session)) + "</strong>" + status(latest?.status || "idle") + "</div><p>" + escapeHtml(latest?.responseSummary || latest?.userPrompt || "暂无消息") + '</p><footer><span>' + (isDirect(session) ? "私聊" : "群聊") + " · " + (session.history?.length || 0) + " 次对话</span><time>" + escapeHtml(formatTime(session.updatedAt, true)) + "</time></footer></button>";
   }).join("") : empty(state.sessions.length ? "没有匹配的会话" : "还没有会话", state.sessions.length ? "试试其他关键词或状态" : "给已连接的机器人发送一条消息"));
   if (state.selectedSessionKey) await renderSessionDetail();
   else patchContent($("session-detail"), empty("从一段对话开始", state.sessions.length ? "调整筛选条件，找到你要查看的会话。" : "给已连接的机器人发送消息，就能在这里查看历史。"));
@@ -245,7 +269,10 @@ async function renderSessionDetail() {
   const history = [...(session.history || [])].reverse();
   const avatarId = avatarPreferences.get(botId);
   const assistantAvatar = avatarId === "robot" ? icon("codex") : renderAvatar(avatarId);
-  const html = '<div class="conversation-heading"><div><h2>' + escapeHtml(sessionTitle(session)) + '</h2><p>' + escapeHtml(selectedBot()?.bot.name || "") + " · " + (session.sessionKey.startsWith("p2p:") ? "私聊" : "群聊") + " · " + history.length + ' 次对话</p></div><div class="control-row"><button class="text-button" data-copy-session>' + icon("copy") + '复制标识</button><button class="ghost-button" data-compress-session' + (!history.length ? " disabled" : "") + '> ' + icon("compress") + '压缩上下文</button></div></div><div class="conversation-body"><details class="context-summary" data-persist-key="context"><summary>' + icon("chevron") + '上下文摘要<span>' + (session.compressionCount ? "已压缩 " + session.compressionCount + " 次" : "尚未压缩") + '</span></summary><div><pre>' + escapeHtml(session.compressedSummary || "对话变长后，可压缩为摘要，让后续对话更轻量。") + '</pre><div class="metadata"><div><span>会话标识</span><code>' + escapeHtml(session.sessionKey) + '</code></div><div><span>当前线程</span><code>' + escapeHtml(session.threadId || "下次消息创建新线程") + '</code></div><div><span>最近压缩</span><code>' + escapeHtml(formatTime(session.compressedAt)) + '</code></div></div></div></details><div class="history-list">' + (history.length ? history.map((entry, index) => {
+  const nativeAction = window.desktopBridge && session.threadId && !session.temporary && selectedBot()?.bot.sessionThreadsEnabled ?
+    '<button class="ghost-button" data-thread-id="'+escapeHtml(session.threadId)+'" data-native="'+(session.nativePrepared?"open":"publish")+'">'+
+      icon("codex")+(session.nativePrepared?"在 Codex 打开":"加入 Codex")+'</button>' : "";
+  const html = '<div class="conversation-heading"><div><h2>' + escapeHtml(sessionTitle(session)) + '</h2><p>' + escapeHtml(selectedBot()?.bot.name || "") + " · " + (isDirect(session) ? "私聊" : "群聊") + " · " + history.length + ' 次对话</p></div><div class="control-row">' + nativeAction + '<button class="text-button" data-copy-session>' + icon("copy") + '复制标识</button><button class="ghost-button" data-compress-session' + (!history.length ? " disabled" : "") + '> ' + icon("compress") + '压缩上下文</button></div></div><div class="conversation-body"><details class="context-summary" data-persist-key="context"><summary>' + icon("chevron") + '上下文摘要<span>' + (session.compressionCount ? "已压缩 " + session.compressionCount + " 次" : "尚未压缩") + '</span></summary><div><pre>' + escapeHtml(session.compressedSummary || "对话变长后，可压缩为摘要，让后续对话更轻量。") + '</pre><div class="metadata"><div><span>会话标识</span><code>' + escapeHtml(session.sessionKey) + '</code></div><div><span>当前线程</span><code>' + escapeHtml(session.threadId || "下次消息创建新线程") + '</code></div><div><span>最近压缩</span><code>' + escapeHtml(formatTime(session.compressedAt)) + '</code></div></div></div></details><div class="history-list">' + (history.length ? history.map((entry, index) => {
     const failed = ["failed", "error"].includes(entry.status) || Boolean(entry.errorText);
     const response = entry.responseText || entry.responseSummary || (failed ? "" : "等待执行结果…");
     const delivery = describeDelivery(entry);
@@ -303,6 +330,7 @@ async function saveBot(connect) {
   if (!data.id && !data.appSecret.trim()) throw new Error("添加机器人需要填写 App Secret");
   const key = draftKey();
   const payload = { ...data, ...readTaskTimeouts(data), id: data.id || undefined, maxConcurrentJobs: Number(data.maxConcurrentJobs || 1) };
+  if (data.id && form.dataset.revision) payload.expectedUpdatedAt = form.dataset.revision;
   for (const name of ["allowedChatIds", "allowedOpenIds"]) payload[name] = data[name].split(",").map((part) => part.trim()).filter(Boolean);
   const result = await post("/api/bots", payload);
   state.drafts.delete(key);
@@ -370,6 +398,17 @@ $("session-list").addEventListener("click", (event) => {
   renderSessionList().catch((error) => showToast(error.message, true));
 });
 $("session-detail").addEventListener("click", (event) => {
+  const native = event.target.closest("[data-native]");
+  if (native && window.desktopBridge) {
+    const data={botId:requireBot(),revision:selectedBot().bot.updatedAt,sessionKey:state.selectedSessionKey,expectedId:native.dataset.threadId};
+    return runAction(native,async()=>{
+      await window.desktopBridge.request(native.dataset.native,data);
+      if (native.dataset.native==="publish") {
+        await loadSessions();
+        showToast("已加入 Codex 会话列表，未重跑任务");
+      }
+    });
+  }
   const copyCode = event.target.closest("[data-copy-code]");
   if (copyCode) runAction(copyCode, async () => {
     await navigator.clipboard.writeText(copyCode.closest(".code-block").querySelector("pre code").textContent);
@@ -452,6 +491,9 @@ window.addEventListener("storage", (event) => {
     void renderSessionDetail().catch((error) => showToast(error.message, true));
   }
 });
+const startupSettings = setupStartupSettings({ $, showToast });
+window.addEventListener("focus", () => { void startupSettings.refresh(); });
+document.querySelector('[data-view="system"]').addEventListener("click", () => { void startupSettings.refresh(); });
 document.querySelector('[data-view="connections"]').addEventListener("click", () => connections.showGallery());
 refreshAll().then(() => { if (!state.selectedBotId) setView("connections"); }).catch((error) => {
   state.offline = true;

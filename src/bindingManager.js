@@ -3,7 +3,10 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
 import QRCode from "qrcode";
+import { registerApp } from "@larksuiteoapi/node-sdk";
 import { resolveCliSecret } from "./cliSecret.js";
+import { unclaimedQuick, verifiedScanner } from "./quickChat.js";
+import { untouchedStaged } from "./botStore.js";
 import { buildFeishuCliSpawn } from "./feishuCli.js";
 import { assertPlatform, PLATFORMS, requestJson, trustedWeixinBase, weixinHeaders } from "./platforms.js";
 
@@ -15,11 +18,13 @@ export function createBindingManager(config, botStore, services, options = {}) {
   const spawnProcess = options.spawn || spawn;
   const qr = options.qr || ((url) => QRCode.toDataURL(url, { width: 256, margin: 2 }));
   const now = options.now || Date.now;
+  const claims = options.quickClaims;
   const request = (url, body, headers) => requestJson(url, {
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}), headers
   }, fetcher);
 
   function cancelChild(session) {
+    session.abort?.abort();
     const child = session.child;
     session.child = null;
     if (!child?.pid) return;
@@ -41,14 +46,78 @@ export function createBindingManager(config, botStore, services, options = {}) {
       botId: session.botId || "" };
   }
 
+  function sidebarSession(s) {
+    const value = publicSession(s);
+    if (!s.quick || !s.botId) return value;
+    const transport = services.transportState?.(s.botId) || "stopped";
+    const access = s.claimView?.() || {phase:"ready"};
+    const phase = s.duplicate ? "existing" : access.phase === "expired" ? "expired" : transport === "running" ? access.phase : s.launching ? "starting" :
+      s.startFailed || transport === "error" ? "error" :
+      s.startFinished && transport === "stopped" ? "error" : "starting";
+    return { ...value, quick:{phase, transport, ...(s.platform==="feishu" ? {feishuAppId:s.feishuAppId,brand:s.brand,
+      privateEventSeen: Boolean(services.privateEventSeen?.(s.botId))} : {}), ...(phase === "claim" ? {code:access.code,expiresAt:access.expiresAt} : {})} };
+  }
+
+  function startQuickListener(s) {
+    s.startFailed = false; s.startFinished = false; s.launching = true;
+    void Promise.resolve().then(() => services.start(s.botId)).then(() => { s.startFinished = true; },
+      () => { s.startFailed = true; s.startFinished = true; }).finally(() => { s.launching = false; });
+  }
+
   async function complete(session, credentials) {
     publicSession(session);
     if (!ACTIVE.has(session.state) || session.state === "binding") return;
     if (!credentials.appId || !credentials.appSecret) throw new Error("授权成功但平台没有返回有效机器人凭据");
     const duplicate = (await botStore.list()).find((bot) =>
       (bot.platform || "feishu") === session.platform && bot.appId === credentials.appId);
+    publicSession(session);
     if (!ACTIVE.has(session.state)) return;
     session.state = "binding";
+    if (session.target && (duplicate?.id !== session.target.id || duplicate.updatedAt !== session.target.revision ||
+        duplicate.appSecret !== credentials.appSecret || !unclaimedQuick(duplicate))) {
+      session.state = "error"; session.message = "授权的应用或原连接已变化，未更改任何机器人。"; return;
+    }
+    if (session.configureFirst) {
+      if (session.quick) {
+        const owner = verifiedScanner(session.platform, credentials);
+        if (credentials.platformConfig && session.platform === "weixin") credentials.platformConfig.ownerId = owner;
+        const adopted = untouchedStaged(duplicate) && duplicate.appSecret === credentials.appSecret && services.transportState?.(duplicate.id) === "stopped" &&
+          await botStore.adoptUnconfigured(duplicate.id,session.platform,credentials,owner,session.autoStart);
+        const bot = adopted || duplicate || await botStore.save({ id:session.id, name:session.name, platform:session.platform,
+          workdir:config.codex.workdir, sandbox:"read-only", requireAccessList:true, quickPrivate:true,
+          allowedOpenIds:owner ? [owner] : [], autoStart:Boolean(owner && session.autoStart),
+          sessionThreadsEnabled:true, allowPlainTextInP2P:true, attachmentsEnabled:false, grantRequesterManageAccess:false, ...credentials });
+        session.botId = bot.id;
+        if (session.platform==="feishu") { session.feishuAppId=bot.appId; session.brand=bot.platformConfig?.brand; }
+        // A new scan may recover an expired, still-unclaimed quick bot. It never
+        // rotates credentials, replaces a live claim or changes an existing owner.
+        const recover = !adopted && duplicate && unclaimedQuick(bot) && bot.appSecret === credentials.appSecret;
+        session.duplicate = Boolean(duplicate && !adopted && !recover);
+        if (!session.duplicate) {
+          // Only a repair explicitly addressed to this unchanged app can replace its
+          // pending DM proof with the scanner identity returned by the official SDK.
+          if (recover && session.target && owner) {
+            await botStore.claimQuick(bot.id,owner,bot.updatedAt,bot.autoStart);
+            claims.finishVerified(bot);
+            startQuickListener(session);
+          } else if (recover || !owner) {
+            session.claimView = claims.resume(bot) || claims.arm(bot, session.autoStart);
+            if (recover && ["running","starting"].includes(services.transportState?.(bot.id))) session.startFinished = true;
+            else startQuickListener(session);
+          }
+          else startQuickListener(session);
+        }
+        session.state = "connected"; session.message = session.duplicate ? "已绑定过此机器人，原连接保持不变。" : "平台绑定已保存";
+        return;
+      }
+      const bot = duplicate || await botStore.save({ id: session.id, name: session.name, platform: session.platform,
+        workdir: config.codex.workdir, autoStart: false, requireAccessList: true, sandbox: "read-only",
+        attachmentsEnabled: false, grantRequesterManageAccess: false, ...credentials });
+      session.botId = bot.id;
+      session.state = "connected";
+      session.message = duplicate ? "该机器人已绑定，原连接与配置保持不变" : "绑定已保存，请先设置访问名单，再连接消息服务";
+      return;
+    }
     const bot = duplicate ? await botStore.update(duplicate.id, credentials) : await botStore.save({
       id: session.id, name: session.name, platform: session.platform,
       workdir: config.codex.workdir, autoStart: true, ...credentials
@@ -60,6 +129,34 @@ export function createBindingManager(config, botStore, services, options = {}) {
     void services.start(bot.id).catch(() => {
       session.message = "绑定已保存，消息服务暂未连接，可在设置中重试";
     });
+  }
+
+  async function registerFeishu(session) {
+    session.abort = new AbortController();
+    try {
+      const response = await (options.registerFeishu || registerApp)({
+        source:"codex-chat-bridge", signal:session.abort.signal,
+        ...(session.target ? {appId:session.target.appId} : {appPreset:{name:session.name}}),
+        addons:{scopes:{tenant:["im:message.p2p_msg:readonly","im:message:send_as_bot"]}, events:{items:{tenant:["im.message.receive_v1"]}}},
+        onQRCodeReady({url,expireIn}) {
+          if (!ACTIVE.has(publicSession(session).state)) return;
+          const uri = new URL(url);
+          if (uri.protocol !== "https:" || uri.username || uri.password || uri.port || !/^(?:accounts|open|applink)\.(?:feishu\.cn|larksuite\.com)$/.test(uri.hostname)) {
+            throw new Error("无效的飞书授权地址");
+          }
+          session.state="waiting"; session.verificationUrl=url;
+          session.expiresAt=now()+Math.min(7200, Math.max(1,Number(expireIn)||600))*1000;
+          session.message=session.target ? "请在飞书确认原应用的收发消息授权" : "请在飞书确认机器人和收发私聊消息权限";
+          void qr(url).then(data=>{if (session.state==="waiting") session.qrDataUrl=data;}).catch(()=>{if(session.state==="waiting"){session.state="error";session.message="二维码生成失败，请重试";session.abort.abort();}});
+        }
+      });
+      await complete(session,{appId:response.client_id,appSecret:response.client_secret,scannerOpenId:response.user_info?.open_id,
+        platformConfig:{brand:response.user_info?.tenant_brand==="lark"?"lark":"feishu"}});
+    } catch (error) {
+      if (!ACTIVE.has(session.state)) return;
+      session.state=error?.code==="expired_token"?"expired":"error";
+      session.message=session.state==="expired"?"二维码已过期，请重试":error?.code==="access_denied"?"飞书授权已取消，原连接未改动":"未能完成飞书收发授权，请检查网络或应用权限后重试";
+    }
   }
 
   async function startFeishu(session) {
@@ -99,7 +196,7 @@ export function createBindingManager(config, botStore, services, options = {}) {
   }
 
   async function initialize(session) {
-    if (session.platform === "feishu") return startFeishu(session);
+    if (session.platform === "feishu") return session.quick ? registerFeishu(session) : startFeishu(session);
     let value;
     if (session.platform === "wecom") {
       value = await request("https://work.weixin.qq.com/ai/qc/generate?source=wecom-cli&plat=2");
@@ -145,7 +242,7 @@ export function createBindingManager(config, botStore, services, options = {}) {
       result = String(value.status || "").toLowerCase();
       if (result === "confirmed") return complete(session, {
         appId: value.ilink_bot_id, appSecret: value.bot_token,
-        platformConfig: { baseUrl: trustedWeixinBase(value.baseurl || value.base_url), ownerId: String(value.ilink_user_id || "") }
+        platformConfig: { baseUrl: trustedWeixinBase(value.baseurl || value.base_url), ownerId: typeof value.ilink_user_id === "string" ? value.ilink_user_id : "" }
       });
     }
     if (!ACTIVE.has(session.state)) return;
@@ -172,40 +269,100 @@ export function createBindingManager(config, botStore, services, options = {}) {
   const expiry = setInterval(() => {
     for (const [id, session] of sessions) {
       publicSession(session);
+      session.claimView?.();
       if (!ACTIVE.has(session.state) && now() > session.expiresAt + 600000) sessions.delete(id);
     }
   }, 10000);
   expiry.unref();
 
+  function refresh(s) {
+    if (!s.polling) s.polling = poll(s).finally(() => { s.polling = null; });
+    return s.polling;
+  }
+  function backgroundPoll(s) {
+    if (s.platform === "feishu" || !ACTIVE.has(publicSession(s).state)) return;
+    s.timer = setTimeout(async () => {
+      try { await refresh(s); s.pollErrors = 0; }
+      catch {
+        if (s.state === "binding") { s.state="error"; s.message="未能保存绑定，请检查已有连接后重新扫码。"; }
+        s.pollErrors = (s.pollErrors || 0) + 1;
+      }
+      backgroundPoll(s);
+    }, Math.min(15000,(options.quickPollMs || 2800) * (1 + (s.pollErrors || 0))));
+    s.timer.unref();
+  }
+
   return {
-    start({ platform, name }) {
+    start({ platform, name, configureFirst = false, quick = false, autoStart = false, target }) {
       assertPlatform(platform);
+      if (quick && !claims) throw new Error("快捷绑定仅供独立插件使用");
       if ([...sessions.values()].filter((s) => ACTIVE.has(publicSession(s).state)).length >= 4) throw new Error("请先完成或取消正在进行的绑定");
-      const session = { id: crypto.randomUUID(), platform, name: String(name || `${PLATFORMS[platform].name}助手`).trim().slice(0, 80),
+      const session = { id: crypto.randomUUID(), platform, configureFirst: configureFirst === true || quick === true,
+        quick:quick === true, autoStart:autoStart === true, target, name: String(name || `${PLATFORMS[platform].name}助手`).trim().slice(0, 80),
         state: "starting", message: "正在获取授权二维码", expiresAt: now() + (platform === "wecom" ? 300000 : 600000) };
       sessions.set(session.id, session);
-      void initialize(session).catch((error) => {
+      void initialize(session).then(() => { if (session.quick) backgroundPoll(session); }).catch((error) => {
         if (ACTIVE.has(session.state)) { session.state = "error"; session.message = error.message; }
       });
       return publicSession(session);
     },
+    async continueQuick(botId, repair = false) {
+      const b = await botStore.get(botId);
+      if (!claims || !unclaimedQuick(b)) throw new Error("只能继续验证尚未设置访问名单的快捷连接。");
+      if (repair) {
+        if (b.platform !== "feishu") throw new Error("仅飞书支持补授权");
+        const prior = [...sessions.values()].find(s => s.target?.id === b.id && ACTIVE.has(publicSession(s).state));
+        return prior ? publicSession(prior) : this.start({platform:b.platform,name:b.name,quick:true,autoStart:b.autoStart,
+          target:{id:b.id,appId:b.appId,revision:b.updatedAt}});
+      }
+      const view = claims.resume(b) || claims.arm(b,b.autoStart);
+      const prior = [...sessions.values()].find(s => s.botId===b.id && s.claimView===view);
+      if (prior) return sidebarSession(prior);
+      const s = {id:crypto.randomUUID(),platform:b.platform,botId:b.id,state:"connected",message:"继续验证此机器人",
+        expiresAt:now()+600000,quick:true,claimView:view,feishuAppId:b.platform==="feishu"?b.appId:undefined,brand:b.platformConfig?.brand};
+      sessions.set(s.id,s);
+      if (["running","starting"].includes(services.transportState?.(b.id))) s.startFinished=true;
+      else startQuickListener(s);
+      return sidebarSession(s);
+    },
     async get(id, refresh = false) {
       const session = sessions.get(id);
       if (!session) throw new Error("绑定会话已失效，请重新发起");
-      if (refresh && !session.polling) {
+      if (!session.quick && refresh && !session.polling) {
         session.polling = poll(session).finally(() => { session.polling = null; });
       }
       if (session.polling) await session.polling;
       return publicSession(session);
     },
+    async quickStatus(id) {
+      const s = sessions.get(id);
+      if (!s?.quick) throw new Error("此扫码连接已结束，请重新绑定。");
+      return sidebarSession(s);
+    },
+    async retryQuick(id) {
+      const s = sessions.get(id);
+      if (!s?.quick || s.duplicate || !s.botId) throw new Error("仅可重试本次尚未连通的机器人。");
+      if (sidebarSession(s).quick?.phase !== "error") return sidebarSession(s);
+      startQuickListener(s);
+      return sidebarSession(s);
+    },
     cancel(id) {
       const session = sessions.get(id);
       if (session && session.state !== "connected" && session.state !== "binding") {
-        session.state = "cancelled"; session.message = "绑定已取消"; cancelChild(session);
+        session.state = "cancelled"; session.message = "绑定已取消"; clearTimeout(session.timer); cancelChild(session);
       }
       return session ? publicSession(session) : { state: "cancelled" };
     },
-    isActive() { return [...sessions.values()].some((session) => ACTIVE.has(publicSession(session).state)); },
-    close() { clearInterval(expiry); for (const session of sessions.values()) { session.state = "cancelled"; cancelChild(session); } }
+    isActive(bot) {
+      return [...sessions.values()].some(s => (!bot || s.target?.id === bot.id || s.botId === bot.id ||
+        (!s.target && !s.botId && s.platform === bot.platform)) && (ACTIVE.has(publicSession(s).state) || s.launching));
+    },
+    forgetBot(id) {
+      for (const [key,s] of sessions) if (s.botId === id || s.target?.id === id) {
+        s.state = "cancelled"; clearTimeout(s.timer); sessions.delete(key);
+      }
+      claims?.forget(id);
+    },
+    close() { clearInterval(expiry); for (const session of sessions.values()) { session.state = "cancelled"; clearTimeout(session.timer); cancelChild(session); } }
   };
 }

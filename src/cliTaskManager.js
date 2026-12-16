@@ -318,6 +318,7 @@ export function createCliTaskManager(config) {
       return this.getStatus();
     },
 
+    isActive: () => Boolean(authPollChild),
     getStatus
   };
 }

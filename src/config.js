@@ -3,6 +3,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { resolveFeishuCliBin } from "./feishuCli.js";
 import { platformCliDirectory } from "./platformCli.js";
+import { BOT_EFFORTS, BOT_SANDBOXES, policyChoice } from "./botPolicy.js";
 import { timeoutMs, resolveBotTimeouts, DEFAULT_TASK_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS } from "./runTimeouts.js";
 
 function readRequired(name) {
@@ -230,11 +231,15 @@ export function buildRuntimeConfigFromBot(bot, managerConfig = loadManagerConfig
 
   const botStateDir = path.join(managerConfig.runtime.botsStateDir, bot.id);
   const botLogDir = path.join(managerConfig.runtime.logDir, bot.id);
+  const privateDefaults = managerConfig.codex.nativeChats && (!managerConfig.codex.keepLegacyPolicy || bot.quickPrivate);
+  const sandbox = policyChoice(bot.sandbox, BOT_SANDBOXES, "机器人沙箱") || (privateDefaults ? "read-only" : "");
+  const memory = bot.sessionThreadsEnabled ?? managerConfig.defaults.feishu.sessionThreadsEnabled;
 
   return {
     bot: {
       id: bot.id,
       platform: bot.platform || "feishu",
+      quickPrivate: bot.quickPrivate === true,
       platformConfig: bot.platformConfig || {},
       name: bot.name || bot.id,
       preferredSkills: Array.isArray(bot.preferredSkills) ? bot.preferredSkills : [],
@@ -293,8 +298,13 @@ export function buildRuntimeConfigFromBot(bot, managerConfig = loadManagerConfig
     codex: {
       ...managerConfig.codex,
       ...resolveBotTimeouts(bot, managerConfig.codex),
-      addDirs: [...managerConfig.codex.addDirs,
-        ...(["wecom", "dingtalk"].includes(bot.platform) && bot.platformCliEnabled === true ? [platformCliDirectory(managerConfig, bot)] : [])],
+      sandbox: sandbox || managerConfig.codex.sandbox,
+      explicitSandbox: Boolean(sandbox),
+      reasoningEffort: policyChoice(bot.reasoningEffort, BOT_EFFORTS, "推理强度"),
+      ephemeral: !memory,
+      extraArgs: sandbox ? [] : managerConfig.codex.extraArgs,
+      addDirs: [...(sandbox ? [] : managerConfig.codex.addDirs),
+        ...(!sandbox && ["wecom", "dingtalk"].includes(bot.platform) && bot.platformCliEnabled === true ? [platformCliDirectory(managerConfig, bot)] : [])],
       workdir: path.resolve(withDefault(bot.workdir, managerConfig.codex.workdir)),
       model: withDefault(bot.model, managerConfig.codex.model)
     },

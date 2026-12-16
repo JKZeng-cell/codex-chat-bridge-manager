@@ -174,8 +174,10 @@ test("describeCodexEvent keeps only key milestones", () => {
         aggregated_output: "done"
       }
     }),
-    ""
+    "正在处理工具结果"
   );
+  assert.equal(describeCodexEvent({type:"item.started",item:{type:"reasoning",text:"private"}}),"");
+  assert.equal(describeCodexEvent({type:"item.started",item:{type:"command_execution",command:"private"}}),"正在执行命令");
 });
 
 test("chunkText splits oversized text", () => {

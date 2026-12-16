@@ -129,16 +129,19 @@ export function createPlatformAdapter(config, handlers, options = {}) {
         state("running");
         for (const msg of result.msgs || []) {
           if (msg.message_type !== 1 || !msg.from_user_id || !msg.message_id) continue;
-          const text = (msg.item_list || []).map((item) => item.type === 1 ? item.text_item?.text || "" : "").join("\n").trim();
-          if (!text) continue;
+          const items = msg.item_list || [];
+          const voice = items.some(item => item.type === 3);
+          const text = items.map(item => item.type === 1 ? item.text_item?.text || "" :
+            item.type === 3 ? item.voice_item?.text || "" : "").join("\n").trim();
+          if (!text && !voice) continue;
           // Queue acceptance precedes cursor persistence so restarts do not lose unaccepted messages.
           await handlers.onMessage({ id: String(msg.message_id), chatId: msg.from_user_id, userId: msg.from_user_id,
-            chatType: "p2p", text, streamingMode: "append", reply: async (content) => {
+            chatType: "p2p", text, voice, streamingMode: "append", reply: async (content,_finish,{signal} = {}) => {
               for (const chunk of splitReply(content, 1800)) await authenticated("sendmessage", { msg: {
               from_user_id: "", to_user_id: msg.from_user_id, client_id: crypto.randomUUID(),
               message_type: 2, message_state: 2, context_token: msg.context_token,
               item_list: [{ type: 1, text_item: { text: chunk } }]
-            } }); } });
+            } },signal); } });
         }
         cursor = result.get_updates_buf || cursor;
         await writeJsonFile(cursorPath, { cursor });
@@ -167,10 +170,11 @@ export function createPlatformAdapter(config, handlers, options = {}) {
           client.on("error", (error) => state("error", String(error?.message || "企业微信连接异常")));
           client.on("message", (frame) => {
             const body = frame.body || {};
-            const text = body.text?.content || body.voice?.content || (body.mixed?.msg_item || []).map((item) => item.text?.content || "").join("\n");
+            const voice = body.msgtype === "voice" || Boolean(body.voice);
+            const text = voice ? body.voice?.content : body.text?.content || (body.mixed?.msg_item || []).map((item) => item.text?.content || "").join("\n");
             const responder = createWecomResponder(client, frame, { ...options.wecomReplyOptions, onError: handlers.onError });
-            deliver({ id: body.msgid, userId: body.from?.userid, chatId: body.chatid || body.from?.userid,
-              chatType: body.chattype === "group" ? "group" : "p2p", text, streamingMode: "replace",
+            deliver({ id: body.msgid, voice, userId: body.from?.userid, chatId: body.chatid || body.from?.userid,
+              chatType: body.chattype === "group" ? "group" : (body.chattype === "single" || !config.bot.quickPrivate) ? "p2p" : "unknown", text, streamingMode: "replace",
               reply: (content, finish) => responder.reply(content, finish) });
           });
           client.connect();
@@ -182,10 +186,12 @@ export function createPlatformAdapter(config, handlers, options = {}) {
             try {
               if (frame.headers?.messageId) client.socketCallBackResponse(frame.headers.messageId, { success: true });
               const msg = JSON.parse(frame.data);
+              const voice = msg.msgtype === "audio" || msg.msgtype === "voice";
               const responder = dingResponder(msg);
               deliver({ id: msg.msgId || frame.headers?.messageId, chatId: msg.conversationId || msg.senderStaffId || msg.senderId,
-                userId: msg.senderStaffId || msg.senderId, chatType: String(msg.conversationType) === "2" ? "group" : "p2p",
-                text: msg.text?.content, get streamingMode() { return responder.streamingMode; },
+                userId: msg.senderStaffId || msg.senderId, chatType: String(msg.conversationType) === "2" ? "group" : (String(msg.conversationType) === "1" || !config.bot.quickPrivate) ? "p2p" : "unknown",
+                voice, text: voice ? msg.content?.recognition || msg.text?.content : msg.text?.content,
+                get streamingMode() { return responder.streamingMode; },
                 reply: (...args) => responder.reply(...args) });
             } catch (error) { handlers.onError(error); }
           });

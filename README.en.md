@@ -1,5 +1,8 @@
 # Codex Third-Party Chat Bot Connection Manager
 
+**Desktop 1.2.0:** [Windows installer and portable build](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/tag/v1.2.0) · [Release notes](docs/releases/v1.2.0.md).
+Scan and verify a private chat to start. Access to other projects is off by default. Enable computer mode for an individual verified bot under Connections to resume existing Codex threads.
+
 [简体中文](README.md) | **English**
 
 **Codex Chat Bridge Manager: use your local Codex CLI from Feishu/Lark, WeCom, WeChat and DingTalk.**
@@ -10,6 +13,12 @@ and results to the conversation, and manage multiple bots, history, context
 compression, platform CLI authorization and skills in one place.
 
 [Download desktop app](https://github.com/JKZeng-cell/codex-chat-bridge-manager/releases/latest) · [Quick start](#quick-start) · [Agent integration](docs/AGENT_GUIDE.md) · [Security](SECURITY.md)
+
+**Independent Codex plugin:** install the [native bridge plugin](docs/CODEX_PLUGIN.md#english), then open the connections panel from a supported sidebar or ask for it in a new chat. Bind a platform and manage the bot's model, permissions, skills and memory without leaving Codex. No Electron bridge installation is required. Both editions can run concurrently with separate bindings, credentials and chat mappings.
+
+**Continue desktop threads on mobile:** opt into [Desktop mode](docs/CODEX_PLUGIN.md#english) for your own verified DM, send `/sessions`, then `/use 1` and your follow-up. This grants access to the signed-in account's local conversation text and native Codex permissions and skills.
+
+**Scan to chat:** once the phone confirms, the plugin starts the listener. A verified scanner can DM directly; otherwise use the sidebar's single-use first message, optionally with a question. Subsequent DMs continue the conversation without IDs or command prefixes.
 
 - **Chat to Codex:** isolated queues and conversation threads, with no public callback server required.
 - **Desktop management:** quick binding, streaming replies, searchable history, context compression, health checks and tray background mode.
@@ -133,6 +142,17 @@ still block exit. If tray creation fails, window close falls back to normal exit
 instead of leaving an inaccessible background application. Installer updates use
 a separate protected quit request rather than the window-hide action.
 
+Settings → Startup provides a **Launch at login** switch. It is not enabled
+automatically. When enabled, the app starts in the tray when the current Windows
+user signs in. The switch reads the actual OS setting and reports OS-disabled
+entries. Per-bot auto-connect settings are unchanged. The browser UI and source
+development mode cannot modify login items. Portable builds register the original
+Portable.exe, never its temporary extraction path: turn this off before moving,
+renaming or deleting the executable, then enable it again at the new location.
+This feature is available in desktop builds from 1.0.10; older installers are unchanged.
+If 1.0.10 reports a false startup-save failure, upgrade to 1.0.11 or later. Old entry
+names are handled only when you explicitly save the startup setting.
+
 ### Run From Source
 
 Requires **Node.js 22.12+** (**24 LTS** recommended), Git, a working Codex account
@@ -182,8 +202,8 @@ metadata without conversation text.
 
 An [installable Agent Skill](.agents/skills/codex-chat-bridge-manager/SKILL.md),
 [local API guide](docs/LOCAL_API.md) and [read-only OpenAPI subset](docs/openapi.json)
-provide machine-readable entry points. **This is not an MCP server or an HTTP API
-for submitting arbitrary prompts.** Local access is required. Binding, authorization,
+provide machine-readable entry points. **The manager is not an MCP endpoint or an HTTP API
+for submitting arbitrary prompts.** The optional Codex plugin has its own local stdio MCP transport. Local access is required. Binding, authorization,
 configuration writes, service restarts, updates and compression require an explicit
 user request; a person must complete QR authorization.
 

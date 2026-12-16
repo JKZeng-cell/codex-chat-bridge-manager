@@ -9,8 +9,14 @@ function resolveFallback(fallbackValue) {
 
 export async function readJsonFile(filePath, fallbackValue = null) {
   try {
-    const raw = await fsp.readFile(filePath, "utf8");
-    return JSON.parse(raw);
+    for(let attempt=0;;attempt++){
+      try{return JSON.parse(await fsp.readFile(filePath,"utf8"));}
+      catch(error){
+        // Windows occasionally holds a just-written file for a few milliseconds.
+        if(process.platform!=="win32" || error.code!=="EBUSY" || attempt>=4)throw error;
+        await new Promise(resolve=>setTimeout(resolve,20*(attempt+1)));
+      }
+    }
   } catch (error) {
     if (error?.code === "ENOENT") {
       return resolveFallback(fallbackValue);

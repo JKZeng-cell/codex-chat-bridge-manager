@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "chat-bridge": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["./server.mjs"],
+      "cwd": ".",
+      "tool_timeout_sec": 150,
+      "env_vars": ["CODEX_HOME", "CODEX_CHAT_BRIDGE_CHILD", "CODEX_CHAT_BRIDGE_AUTOSTART", "CODEX_CHAT_BRIDGE_CODEX_BIN"]
+    }
+  }
+}

@@ -1,10 +1,21 @@
-export function parseMessageText(content) {
+export function parseMessageText(content, messageType = "text") {
   if (!content) {
     return "";
   }
 
   try {
-    const parsed = JSON.parse(content);
+    const parsed = typeof content === "string" ? JSON.parse(content) : content;
+    if (messageType === "post") {
+      // Inbound posts can be flat or keyed by locale. Read visible text only,
+      // never an attachment key, mention ID, URL target or other hidden field.
+      const post = [parsed, parsed?.zh_cn, parsed?.en_us, parsed?.ja_jp,
+        ...Object.values(parsed || {})].find(v => Array.isArray(v?.content));
+      if (!post) return "";
+      const lines = post.content.filter(Array.isArray).map(line => line.map(node =>
+        ["text","a","md","code_block"].includes(node?.tag) && typeof node.text === "string" ? node.text : "").join(""));
+      return [typeof post.title === "string" ? post.title : "", ...lines].filter(Boolean).join("\n");
+    }
+    if (messageType !== "text") return "";
     return typeof parsed.text === "string" ? parsed.text : "";
   } catch {
     return "";
@@ -182,6 +193,23 @@ export function shortenShellCommand(command, maxChars = 180) {
   return summarizeText(command, maxChars);
 }
 
+export async function withDeadline(work, timeoutMs, message) {
+  let timer;
+  try {
+    return await Promise.race([work, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+const publicStages = new Map([
+  ["command_execution","正在执行命令"], ["commandExecution","正在执行命令"],
+  ["file_change","正在修改文件"], ["fileChange","正在修改文件"],
+  ["web_search","正在搜索资料"], ["webSearch","正在搜索资料"],
+  ["mcp_tool_call","正在调用工具"], ["mcpToolCall","正在调用工具"],
+  ["dynamicToolCall","正在调用工具"], ["imageGeneration","正在生成图片"],
+  ["collabAgentToolCall","正在协调子任务"]
+]);
 export function describeCodexEvent(event) {
   if (!event || typeof event !== "object") {
     return "";
@@ -198,6 +226,12 @@ export function describeCodexEvent(event) {
   if (event.type === "turn.completed") {
     return "正在整理最终答复";
   }
+  if (event.type === "input.requested") return "等待你确认或补充信息";
+  if (event.type === "input.resolved") return "正在继续处理";
+  if (event.type === "item.started") return publicStages.get(event.item?.type) || "";
+  if (event.type === "item.completed" && publicStages.has(event.item?.type)) return "正在处理工具结果";
+  if (event.item?.type === "agent_message" && event.item.phase !== "commentary" && event.item.text)
+    return "正在生成回复";
 
   return "";
 }

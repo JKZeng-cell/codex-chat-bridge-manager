@@ -1,13 +1,15 @@
-import { app, BrowserWindow, Menu, Tray, dialog, shell, session } from "electron";
+import { app, BrowserWindow, Menu, Tray, dialog, shell, session, ipcMain } from "electron";
 import fs from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { loadManagerConfig } from "../src/config.js";
 import { createManagerServer } from "../src/managerServer.js";
+import { registerBridgeIpc } from "./bridge-ipc.js";
 import { desktopPaths, isAppNavigation, isExternalWebLink, isInstallerQuitRequest } from "./desktop-policy.js";
 import { createShutdownCoordinator } from "./shutdown.js";
 import { createTrayController } from "./tray.js";
+import { createStartupSettings, registerStartupIpc, isStartupLaunch, shouldShowStartupWindow, STARTUP_NAME, STARTUP_ARGUMENT } from "./startup.js";
 
 const smoke = process.argv.includes("--smoke-test");
 const argument = (name) => process.argv.find((value) => value.startsWith(name + "="))?.slice(name.length + 1);
@@ -16,20 +18,23 @@ if (!dataDirectory || !path.isAbsolute(dataDirectory)) throw new Error("Desktop 
 mkdirSync(dataDirectory, { recursive: true });
 app.setPath("userData", dataDirectory);
 app.setName("Codex Chat Bridge Manager");
+if (process.platform === "win32") app.setAppUserModelId(STARTUP_NAME);
 let win;
 let server;
 let quitting = false;
 let loginChild;
 let tray;
+let removeStartupIpc;
+let removeBridgeIpc;
 const installerQuit = isInstallerQuitRequest(process.argv);
 const acquired = app.requestSingleInstanceLock();
 if (!acquired || installerQuit) app.quit();
 app.on("second-instance", (_event, argv) => {
   if (isInstallerQuitRequest(argv)) app.quit();
-  else tray?.show();
+  else if (!isStartupLaunch(argv) || !tray?.available()) tray?.show();
 });
 app.on("activate", () => tray?.show());
-app.on("will-quit", () => tray?.destroy());
+app.on("will-quit", () => { removeBridgeIpc?.(); removeStartupIpc?.(); tray?.destroy(); });
 
 async function openExternal(value) {
   if (!isExternalWebLink(value)) return;
@@ -56,6 +61,31 @@ async function smokeTest(paths, origin) {
   result.builtinSkills = await win.webContents.executeJavaScript(`(async()=>{const data=await(await fetch('/api/skills')).json();const builtin=data.skills.filter(x=>x.source==='builtin');return {wecom:builtin.filter(x=>x.name.startsWith('wecomcli-')).length,dingtalk:builtin.filter(x=>x.name.startsWith('dingtalk-')).length}})()`);
   if (result.builtinSkills.wecom < 1 || result.builtinSkills.dingtalk < 1 || !result.wecomCli || !result.dingtalkCli) throw new Error("Bundled platform tooling smoke failed.");
   result.appVersion = app.getVersion();
+  result.desktopBridge = await win.webContents.executeJavaScript(`(async()=>{
+    const request = window.desktopBridge?.request;
+    const controls = ["desktop-bridge","desktop-mode-check","binding-proof","copy-binding-code"].every(id=>!!document.getElementById(id));
+    const form = document.getElementById("bot-form");
+    const privateApi = (await fetch("/api/plugin/info")).status;
+    const missing = await request("info","smoke-unbound").then(()=>false, error=>error.message.includes("连接不存在"));
+    return {controls:controls&&!!form.elements.sandbox&&!!form.elements.reasoningEffort,privateApi,missing};
+  })()`);
+  if (!result.desktopBridge.controls || result.desktopBridge.privateApi !== 404 || !result.desktopBridge.missing)
+    throw new Error("Desktop bridge IPC smoke failed.");
+  result.startup = await win.webContents.executeJavaScript(`(async()=>{
+    const input=document.querySelector('#startup-enabled');
+    const wait=async(test)=>{for(let i=0;i<100;i++){if(test())return;await new Promise(resolve=>setTimeout(resolve,50))}throw new Error('Startup setting UI timed out')};
+    await wait(()=>!input.disabled);
+    const before=await window.desktopSettings.getStartup();
+    if(before.enabled||input.checked)throw new Error('Startup unexpectedly enabled');
+    input.click();await wait(()=>!input.disabled&&input.checked);
+    const enabled=await window.desktopSettings.getStartup();
+    input.click();await wait(()=>!input.disabled&&!input.checked);
+    const disabled=await window.desktopSettings.getStartup();
+    return {simulated:true,supported:before.supported,enabled:enabled.enabled,disabled:!disabled.configured,switchRole:input.getAttribute('role'),status:document.querySelector('#startup-status').textContent,bridgeMethods:Object.keys(window.desktopSettings).sort()};
+  })()`);
+  result.startup.trayLaunch = isStartupLaunch(process.argv);
+  result.startup.initiallyHidden = !win.isVisible();
+  if (!result.startup.supported || !result.startup.enabled || !result.startup.disabled || result.startup.switchRole !== "switch") throw new Error("Desktop startup settings smoke failed.");
   result.taskTimeouts = await win.webContents.executeJavaScript(`(async()=>{const overview=await(await fetch('/api/overview')).json();const controls=await import('/taskTimeouts.js');const form=document.querySelector('#bot-form');controls.fillTaskTimeouts(form,{taskTimeoutMinutes:0,idleTimeoutMinutes:60},overview.defaults);return {...controls.readTaskTimeouts(Object.fromEntries(new FormData(form))),defaults:overview.defaults}})()`);
   if (result.taskTimeouts.taskTimeoutMinutes !== 0 || result.taskTimeouts.idleTimeoutMinutes !== 60) throw new Error("Desktop timeout form smoke failed.");
   result.health = await win.webContents.executeJavaScript(`(async()=>{const overview=await(await fetch('/api/overview')).json();const codex=await(await fetch('/api/codex/status',{method:'POST'})).json();return {managerState:overview.system.state,codexState:codex.state,codexVersion:codex.version,codexCheckedAt:codex.checkedAt,healthCards:document.querySelectorAll('.health-surface').length,footer:document.querySelector('.app-footer')?.textContent}})()`);
@@ -65,6 +95,20 @@ async function smokeTest(paths, origin) {
   if (!tray.available()) throw new Error("Desktop tray unavailable.");
   tray.show();
   const screenshot = await win.webContents.capturePage();
+  const settle = () => win.webContents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 300)))");
+  const layout = () => win.webContents.executeJavaScript(`(()=>{const row=document.querySelector('#startup-row').getBoundingClientRect();const toggle=document.querySelector('#startup-enabled').getBoundingClientRect();const card=document.querySelector('.startup-surface').getBoundingClientRect();return {fits:row.left>=card.left&&row.right<=card.right&&toggle.right<=row.right,noPageOverflow:document.documentElement.scrollWidth<=innerWidth,theme:document.documentElement.dataset.theme,width:innerWidth}})()`);
+  result.startup.layout = [await layout()];
+  await win.webContents.executeJavaScript("document.documentElement.dataset.theme='dark'");
+  await settle();
+  const darkScreenshot = await win.webContents.capturePage();
+  result.startup.layout.push(await layout());
+  win.setSize(900, 720);
+  await settle();
+  const narrowScreenshot = await win.webContents.capturePage();
+  result.startup.layout.push(await layout());
+  if (!result.startup.layout.every(value => value.fits && value.noPageOverflow)) throw new Error("Startup settings layout overflowed.");
+  win.setSize(1440, 1000);
+  await win.webContents.executeJavaScript(`document.documentElement.dataset.theme=${JSON.stringify(result.theme)}`);
   const minimized = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Tray minimize timed out")), 3000);
     win.once("minimize", () => { clearTimeout(timer); resolve(); });
@@ -83,6 +127,8 @@ async function smokeTest(paths, origin) {
   if (report) {
     await fs.writeFile(report, JSON.stringify(result, null, 2));
     await fs.writeFile(report + ".png", screenshot.toPNG());
+    await fs.writeFile(report + ".dark.png", darkScreenshot.toPNG());
+    await fs.writeFile(report + ".narrow.png", narrowScreenshot.toPNG());
   }
   console.log("Desktop smoke passed", JSON.stringify(result));
   if (process.argv.includes("--smoke-installer-quit")) {
@@ -105,9 +151,10 @@ if (acquired && !installerQuit) app.whenReady().then(async () => {
   config.cli = { ...config.cli, bin: paths.cli, configDir: path.join(paths.state, "lark-cli-workconfig") };
   config.platformClis = { wecom: { bundledBin: paths.wecom, bundledOnly: true }, dingtalk: { bundledBin: paths.dingtalk, bundledOnly: true } };
   config.skills = { ...config.skills, bundledRoots: [paths.skills], roots: [paths.skills, ...config.skills.roots.filter((root) => !root.endsWith(path.join("build", "runtime", "skills")))] };
-  config.codex = { ...config.codex, cliMode: "global", cliBin: paths.codex, model: "", workdir: paths.workdir };
+  config.codex = { ...config.codex, cliMode: "global", cliBin: paths.codex, model: "", workdir: paths.workdir,
+    nativeChats:true, keepLegacyPolicy:true };
   config.runtime = { ...config.runtime, stateDir: paths.state, logDir: paths.logs, managerStateDir: path.join(paths.state, "manager"), botsStateDir: path.join(paths.state, "bots"), feishuAttachmentDir: path.join(paths.state, "attachments"), sessionThreadStorePath: path.join(paths.state, "sessions.json") };
-  server = createManagerServer(config);
+  server = createManagerServer(config,{desktopBridge:true});
   await server.start();
   const origin = "http://127.0.0.1:" + server.getAddress().port;
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === "clipboard-sanitized-write" && isAppNavigation(_contents.getURL(), origin)));
@@ -115,7 +162,18 @@ if (acquired && !installerQuit) app.whenReady().then(async () => {
   session.defaultSession.webRequest.onHeadersReceived({ urls: [origin + "/*"] }, (details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, "Content-Security-Policy": ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' https://cdn.openai.com; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'"] } });
   });
-  win = new BrowserWindow({ width: 1440, height: 1000, minWidth: 880, minHeight: 640, show: false, title: "Codex 连接", backgroundColor: "#171717", icon: app.isPackaged ? path.join(process.resourcesPath, "icon.png") : path.join(app.getAppPath(), "build", "icon.png"), webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false } });
+  win = new BrowserWindow({ width: 1440, height: 1000, minWidth: 880, minHeight: 640, show: false, title: "Codex 连接", backgroundColor: "#171717", icon: app.isPackaged ? path.join(process.resourcesPath, "icon.png") : path.join(app.getAppPath(), "build", "icon.png"), webPreferences: { preload: path.join(app.getAppPath(), "electron", "preload.cjs"), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, spellcheck: false } });
+  // Smoke tests exercise the native bridge without changing Windows login items.
+  let simulatedStartup = false;
+  const startupApp = smoke ? {
+    isPackaged: true,
+    getLoginItemSettings: () => ({ openAtLogin: simulatedStartup, executableWillLaunchAtLogin: simulatedStartup,
+      launchItems: simulatedStartup ? [{ name: STARTUP_NAME, path: process.execPath, args: [], scope: "user", enabled: true }] : [] }),
+    setLoginItemSettings: value => { simulatedStartup = value.openAtLogin; }
+  } : app;
+  const startupSettings = createStartupSettings({ app: startupApp, ...(smoke ? { env: {} } : {}) });
+  removeStartupIpc = registerStartupIpc({ ipcMain, getWindow: () => win, origin, settings: startupSettings });
+  removeBridgeIpc = registerBridgeIpc({ipcMain,getWindow:()=>win,origin,bridge:server.desktopBridge,dialog,shell});
   win.webContents.setWindowOpenHandler(({ url }) => { void openExternal(url); return { action: "deny" }; });
   const icon = app.isPackaged ? path.join(process.resourcesPath, process.platform === "win32" ? "icon.ico" : "icon.png") : path.join(app.getAppPath(), "build", process.platform === "win32" ? "icon.ico" : "icon.png");
   tray = createTrayController({
@@ -142,7 +200,7 @@ if (acquired && !installerQuit) app.whenReady().then(async () => {
     { label: "编辑", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     { label: "视图", submenu: [{ role: "reload", label: "刷新" }, { role: "resetZoom", label: "实际大小" }, { role: "zoomIn", label: "放大" }, { role: "zoomOut", label: "缩小" }, { role: "togglefullscreen", label: "全屏" }] }
   ]));
-  win.once("ready-to-show", () => { if (!smoke) win.show(); });
+  win.once("ready-to-show", () => { if (!smoke && shouldShowStartupWindow(process.argv, hasTray)) win.show(); });
   await win.loadURL(origin);
   if (!hasTray && !smoke) void dialog.showMessageBox(win, { type: "warning", message: "系统托盘暂不可用", detail: "关闭窗口将退出应用，不会隐藏到后台。" });
   if (smoke) await smokeTest(paths, origin);

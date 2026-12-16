@@ -1,7 +1,7 @@
-import { awaitFileOperations, queueFileOperation, readJsonFile, writeJsonFile } from "./fileStore.js";
+import { queueFileOperation, readJsonFile, writeJsonFile } from "./fileStore.js";
 
-export function buildSessionKey({ chatId, chatType }) {
-  return `${chatType}:${chatId}`;
+export function buildSessionKey({ chatId, chatType,topicKey }) {
+  return topicKey || `${chatType}:${chatId}`;
 }
 
 export function createThreadStore(filePath) {
@@ -20,14 +20,14 @@ export function createThreadStore(filePath) {
 
   return {
     async get(sessionKey) {
-      await awaitFileOperations(filePath);
-      const records = await loadRecords();
+      // Waiting for the previous operation alone leaves the read exposed to
+      // a new write that truncates the file before JSON.parse runs.
+      const records = await queueFileOperation(filePath, loadRecords);
       return records.get(sessionKey) || null;
     },
 
     async list() {
-      await awaitFileOperations(filePath);
-      const records = await loadRecords();
+      const records = await queueFileOperation(filePath, loadRecords);
       return Array.from(records.values()).sort((left, right) =>
         (right?.updatedAt || "").localeCompare(left?.updatedAt || "")
       );

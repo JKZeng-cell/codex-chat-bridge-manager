@@ -11,6 +11,7 @@ import { compressSessionRecord } from "../src/sessionCompression.js";
 import { createPlatformAdapter } from "../src/platformAdapters.js";
 import { EventEmitter } from "node:events";
 import { createCodexRunner } from "../src/codexRunner.js";
+import {randomUUID} from "node:crypto";
 
 async function fixture(t, runner, options = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "platform-runtime-"));
@@ -85,6 +86,21 @@ test("same-chat jobs serialize while different chats may run concurrently", asyn
   await f.runtime.stop();
 });
 
+test("plugin chooses topics after queued predecessors, can revisit a topic and never carries memory into a temporary or different chat",async t=>{
+  const calls=[],f=await fixture(t,{async run(a){calls.push(a); return {threadId:a.resumeSessionId,message:"fixture answer"};}},{prepareNative:async()=>randomUUID()});
+  f.config.codex.nativeChats=true;
+  for(const [i,p] of ["写一份旅行预算","再短一点","另一个问题：帮我修复登录报错","回到之前的旅行预算，增加经费","/new 写一份旅行预算"].entries())
+    await f.handlers.onMessage(f.message(String(i),p));
+  await f.drain();
+  assert.equal(calls.length,5);
+  const ids=calls.map(a=>a.resumeSessionId);assert.equal(ids[0],ids[1]);assert.notEqual(ids[0],ids[2]);assert.equal(ids[3],ids[0]);assert.notEqual(ids[4],ids[0]);
+  await f.handlers.onMessage(f.message("other","继续","another"));await f.drain();assert.ok(!ids.includes(calls.at(-1).resumeSessionId));
+  assert.equal((await f.store.list()).length,4);
+  f.config.feishu.sessionThreadsEnabled=false;
+  await f.handlers.onMessage(f.message("temp","继续"));await f.drain();assert.equal(calls.at(-1).resumeSessionId,undefined);
+  assert.ok((await f.store.list()).some(r=>r.temporary && !r.threadId));await f.runtime.stop();
+});
+
 test("compressed context and selected skills are supplied on the next platform message", async (t) => {
   const calls = [];
   const f = await fixture(t, { async run(input) { calls.push(input); return { message: "answer", threadId: "thread" }; } });
@@ -105,6 +121,26 @@ test("group prefix and allowlists protect local command execution", async (t) =>
   f.config.feishu.allowedOpenIds = new Set(["allowed"]);
   await f.handlers.onMessage(f.message("two", "not allowed"));
   await f.drain(); assert.equal(count, 0);
+  await f.runtime.stop();
+});
+
+test("all three non-Feishu transports dispatch assigned skills once, reject unknown skills and suppress memory when disabled", async (t) => {
+  const calls = [];
+  const f = await fixture(t, { async run(input) { calls.push(input); return { message: "fixture", threadId: "thread-new" }; } });
+  const root = path.join(f.dir, "skills"), file = path.join(root, "notes", "SKILL.md");
+  await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, "---\nname: notes\n---\nFixture");
+  f.config.skills = { roots: [root] }; f.config.bot.preferredSkills = [file];
+  f.config.feishu.sessionThreadsEnabled = false;
+  for (const platform of ["wecom", "weixin", "dingtalk"]) {
+    f.config.bot.platform = platform;
+    await f.store.set("p2p:" + platform, { sessionKey: "p2p:" + platform, threadId: "prior-thread", compressedSummary: "private-old-summary", history: [] });
+    await f.handlers.onMessage(f.message(platform + "-one", "/codex /skill notes hello", platform));
+    await f.handlers.onMessage(f.message(platform + "-two", "/codex /skill hidden hello", platform)); await f.drain();
+    const records = (await f.store.get("p2p:" + platform)).history;
+    assert.deepEqual(records.map((h) => h.status), ["completed", "failed"]);
+  }
+  assert.equal(calls.length, 3);
+  for (const c of calls) { assert.equal(c.resumeSessionId, undefined); assert.match(c.prompt, /\$notes/); assert.doesNotMatch(c.prompt, /private-old-summary/); }
   await f.runtime.stop();
 });
 
@@ -137,6 +173,32 @@ test("accepted messages acknowledge while queued, but duplicate and forbidden me
   release(); await f.drain(); await f.runtime.stop();
 });
 
+test("authorized voice questions wait for receipt; empty, sensitive and duplicate transcripts cannot run",async t=>{
+  const prompts = [];
+  const f = await fixture(t,{async run({prompt}) {prompts.push(prompt);return {message:"answer"};}});
+  const gate = Promise.withResolvers();
+  const msg = {...f.message("voice1","整理这次会议"),voice:true};
+  f.config.feishu.allowedOpenIds.add("owner");
+  await f.handlers.onMessage({...msg,userId:"someone"});
+  assert.equal(f.replies.length,0);
+  await f.handlers.onMessage({...msg,async reply(text,finish) {
+    await msg.reply(text,finish);
+    if (!finish) await gate.promise;
+  }});
+  await f.handlers.onMessage(msg);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.deepEqual(prompts,[]);
+  assert.equal(f.replies.length,1);
+  assert.match(f.replies[0].content,/收到语音/);
+  gate.resolve();
+  await f.drain();
+  for (const text of ["","/approve 123","/pair ABCDE-23456","/codex /stop"])
+    await f.handlers.onMessage({...msg,id:randomUUID(),text});
+  await f.drain();
+  assert.deepEqual(prompts,["整理这次会议"]);
+  await f.runtime.stop();
+});
+
 test("failed acknowledgement and final delivery do not rerun Codex or mark completed execution failed", async (t) => {
   let count = 0;
   const f = await fixture(t, { async run() { count++; return { message: "answer" }; } });
@@ -152,17 +214,17 @@ test("failed acknowledgement and final delivery do not rerun Codex or mark compl
   await f.runtime.stop();
 });
 
-test("slow receipt delivery does not delay execution or pin the task queue after bounded timeout", async (t) => {
+test("a stalled acknowledgement settles before execution, without pinning the task queue", async (t) => {
   let ran = false;
-  const f = await fixture(t, { async run() { ran = true; return { message: "answer" }; } }, { replyTimeoutMs: 20 });
+  let timedOut = false;
+  const f = await fixture(t, { async run() { assert.ok(timedOut); ran = true; return { message: "answer" }; } }, { replyTimeoutMs: 20 });
   const message = { ...f.message("slow-ack", "request"), async reply(content, finish, { signal }) {
-    if (!finish) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    if (!finish) return new Promise((_, reject) => signal.addEventListener("abort", () => { timedOut = true; reject(signal.reason); }, { once: true }));
     f.replies.push({ content, finish });
   } };
   await f.handlers.onMessage(message);
-  for (let i = 0; i < 10 && !ran; i++) await new Promise((resolve) => setTimeout(resolve, 1));
-  assert.equal(ran, true);
   await f.drain();
+  assert.equal(ran, true);
   const record = (await f.store.get("p2p:chat-one")).history[0];
   assert.equal(record.status, "completed");
   assert.equal(record.deliveryStatus, "sent");
@@ -219,6 +281,9 @@ test("WeCom adapter only reports running after authentication and forwards repli
   await message.reply("answer");
   assert.equal(client.replied[2], "answer");
   assert.equal(client.replied[3], true);
+  client.emit("message",{body:{msgid:"voice",msgtype:"voice",voice:{content:"你好"},from:{userid:"owner"}}});
+  assert.equal(message.voice,true);
+  assert.equal(message.text,"你好");
   await adapter.stop();
 });
 
@@ -238,6 +303,11 @@ test("DingTalk adapter acknowledges callbacks and rejects untrusted reply webhoo
   assert.equal(message.text, "hello");
   await assert.rejects(message.reply("answer"), /不可信/);
   assert.equal(requests, 0);
+  callback({headers:{messageId:"voice"},data:JSON.stringify({
+    msgtype:"audio",senderId:"owner",content:{recognition:"会议纪要",downloadCode:"private"}
+  })});
+  assert.equal(message.voice,true);
+  assert.equal(message.text,"会议纪要");
   await adapter.stop();
 });
 
@@ -248,11 +318,17 @@ test("WeChat adapter receives messages, sends context-bound replies and persists
   let updates = 0;
   const adapter = createPlatformAdapter({ bot: { platform: "weixin", platformConfig: {} }, feishu: { appSecret: "test-token" },
     runtime: { sessionThreadStorePath: path.join(dir, "sessions.json") } }, {
-    onState() {}, onError(error) { throw error; }, async onMessage(message) { messages++; await message.reply("answer"); }
+    onState() {}, onError(error) { throw error; }, async onMessage(message) {
+      messages++;
+      if (message.voice) assert.equal(message.text,"语音转写");
+      await message.reply("answer");
+    }
   }, { async fetch(url, options) {
     requests.push({ url, options });
     const value = url.endsWith("getupdates") ? { get_updates_buf: "cursor-one", msgs: updates++ === 0 ? [{
       message_type: 1, message_id: "one", from_user_id: "owner", context_token: "context", item_list: [{ type: 1, text_item: { text: "hello" } }]
+    },{
+      message_type: 1, message_id: "two", from_user_id: "owner", context_token:"next", item_list:[{type:3,voice_item:{text:"语音转写"}}]
     }] : [] } : { errcode: 0 };
     return { ok: true, json: async () => value };
   } });
@@ -260,7 +336,7 @@ test("WeChat adapter receives messages, sends context-bound replies and persists
   await adapter.start();
   for (let i = 0; i < 100 && !requests.some((request) => request.url.endsWith("sendmessage")); i++) await new Promise((resolve) => setTimeout(resolve, 5));
   await adapter.stop();
-  assert.equal(messages, 1);
+  assert.equal(messages, 2);
   const sent = requests.find((request) => request.url.endsWith("sendmessage"));
   assert.equal(sent.options.headers.Authorization, "Bearer test-token");
   const body = JSON.parse(sent.options.body);

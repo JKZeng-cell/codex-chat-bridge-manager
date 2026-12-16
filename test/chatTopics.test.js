@@ -1,0 +1,21 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {selectTopic,topicRequest} from "../src/chatTopics.js";
+const owner={chatType:"group",chatId:"team",openId:"A"};
+const row=(key,title,date)=>({...owner,topicOwner:"A",sessionKey:key,title,threadId:key,updatedAt:date,history:[{status:"completed",userPrompt:title}]});
+const history=[row("code","修复登录报错","2026-06-01"),row("contract","住宅租赁合同","2026-06-02")];
+const route=(s,ctx=owner,rows=history,m=true)=>selectTopic(rows,ctx,topicRequest(s),m).sessionKey;
+test("topic matching combines meaning, explicit resets and scoped references without reading another sender's context",()=>{
+  assert.equal(route("再短一点"),"contract");
+  assert.equal(route("回到之前的登陆故障"),"code");
+  assert.equal(route("make it shorter"),"contract");
+  assert.equal(route("用第二个方案"),"contract");
+  assert.equal(route("好的"),"contract");
+  assert.match(route("给婚礼设计一张海报"),/^topic:/);
+  assert.match(route("/new 修复登录报错"),/^topic:/);
+  assert.equal(route("/continue 完全不同的事情"),"contract");
+  for(const other of [{...owner,openId:"B"},{...owner,chatId:"room2"},{...owner,chatType:"p2p"}])assert.match(route("继续",other),/^topic:/);
+  assert.match(route("继续",owner,history,false),/^topic:/);
+  assert.match(route("继续",owner,[{...history[0],topicOwner:undefined}]),/^topic:/);
+  assert.match(route("继续",owner,[{...history[0],temporary:true}]),/^topic:/);
+});

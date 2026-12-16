@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 
 import { createBotStore } from "./botStore.js";
 import { createBindingManager } from "./bindingManager.js";
+import { createQuickClaims, unclaimedQuick } from "./quickChat.js";
+import { createRemoteCodex } from "./remoteCodex.js";
 import { createMaintenanceManager } from "./maintenanceManager.js";
 import { createCliTaskManager } from "./cliTaskManager.js";
 import { createPlatformCliManager } from "./platformCliManager.js";
@@ -15,6 +17,9 @@ import { compressSessionRecord } from "./sessionCompression.js";
 import { listSkills } from "./skillRegistry.js";
 import { createServiceManager } from "./serviceManager.js";
 import { createThreadStore } from "./threadStore.js";
+import { BOT_SANDBOXES, BOT_EFFORTS } from "./botPolicy.js";
+import {ensureNativeMapping} from "./nativeChat.js";
+import {topicTitle} from "./chatTopics.js";
 
 const publicRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
 
@@ -102,11 +107,23 @@ export function createManagerServer(config, options = {}) {
   });
   const cliTaskManager = createCliTaskManager(config);
   const platformCliManager = options.platformCliManager || createPlatformCliManager(config);
-  const serviceManager = options.serviceManager || createServiceManager(config, botStore);
-  const bindingManager = createBindingManager(config, botStore, serviceManager);
+  const desktop = options.desktopBridge === true && config.codex.nativeChats === true && !options.socketPath;
+  const plugin = options.pluginQuickChat === true && options.socketPath && options.privateRequest;
+  const quickClaims = desktop || plugin ? createQuickClaims(botStore) : null;
+  const remote = quickClaims && config.codex.nativeChats ? createRemoteCodex(config, botStore, options.nativeClient) : null;
+  const serviceManager = options.serviceManager || createServiceManager(config, botStore, {quickClaims, remote, createRuntime:options.createRuntime});
+  const bindingManager = createBindingManager(config, botStore, serviceManager, {quickClaims});
   const maintenanceManager = createMaintenanceManager(config);
   const codexStatus = options.codexStatus || createCodexStatusMonitor(config);
   const startedAt = Date.now();
+  const removing = new Set();
+  const publishing = new Set();
+  const locked = msg => Object.assign(new Error(msg), {statusCode:423});
+  function checkRemoval(bot) {
+    if (publishing.has(bot.id) || bindingManager.isActive(bot) || quickClaims?.redeeming(bot.id) || platformCliManager.isActive(bot.id) ||
+        (bot.platform === "feishu" && cliTaskManager.isActive?.()) || maintenanceManager.getStatus().state === "running")
+      throw locked("请等待正在进行的绑定、授权或更新完成后再移除。");
+  }
 
   async function getSessionStore(botId) {
     const bot = await botStore.get(botId);
@@ -147,19 +164,135 @@ export function createManagerServer(config, options = {}) {
         service: entry.service,
         logs: entry.logs
       })),
-      models: await readModelCatalog(),
+      models: await readModelCatalog(undefined,{includeEfforts:desktop}),
       codex: codexStatus.getStatus(),
       cli,
       maintenance: maintenanceManager.getStatus()
     };
   }
 
+  async function changeAccess(bot, input) {
+    checkRemoval(bot);
+    if (removing.has(bot.id) || serviceManager.isBusy(bot.id)) throw locked("请等待机器人空闲后操作。");
+    publishing.add(bot.id);
+    try { return await remote.configure(bot, input); }
+    finally { publishing.delete(bot.id); }
+  }
+
+  async function publishSession({botId,sessionKey,expectedId,revision}) {
+    const {bot,store,runtimeConfig}=await getSessionStore(botId);
+    if(bot.updatedAt!==revision)throw Object.assign(new Error("机器人配置已变化"),{statusCode:409});
+    if(!runtimeConfig.feishu.sessionThreadsEnabled || !runtimeConfig.codex.nativeChats)throw locked("需先启用会话记忆");
+    if(removing.has(botId) || publishing.has(botId) || serviceManager.isBusy(botId))throw locked("请在任务空闲时加入会话");
+    publishing.add(botId);
+    try {
+      const r=await store.get(sessionKey);
+      if(!r || typeof expectedId!=="string" || !expectedId || r.threadId!==expectedId)throw Object.assign(new Error("会话已变化"),{statusCode:409});
+      const next=await ensureNativeMapping({config:runtimeConfig,store,key:sessionKey,title:r.title||topicTitle(r.history?.find(e=>e.userPrompt)?.userPrompt||"机器人会话"),
+        expectedId,requireHistory:true,prepare:options.prepareNative});
+      return {sessionKey,threadId:next.threadId,title:next.title,nativePrepared:true};
+    } finally {publishing.delete(botId);}
+  }
+
+  // Only the native window can request a pairing proof or approve a desktop
+  // grant. The desktop's loopback HTTP API must not inherit plugin IPC routes.
+  const desktopBridge = desktop ? {
+    start: ({platform,name}) => bindingManager.start({platform,name,quick:true,autoStart:true}),
+    status: id => bindingManager.quickStatus(id),
+    retry: id => bindingManager.retryQuick(id),
+    resume: id => bindingManager.continueQuick(id),
+    repair: id => bindingManager.continueQuick(id,true),
+    cancel: id => bindingManager.cancel(id),
+    publish: publishSession,
+    async thread({botId,sessionKey,expectedId}) {
+      const {store}=await getSessionStore(botId);
+      const record=await store.get(sessionKey);
+      if (!record?.nativePrepared || record.threadId!==expectedId) throw new Error("会话已变化，请刷新后再试。");
+      return record.threadId;
+    },
+    async info(id) {
+      const bot = await botStore.get(id);
+      if (!bot) throw new Error("连接不存在，请刷新。");
+      const link = await remote.info(bot);
+      return {...link, revision:bot.updatedAt, name:bot.name, claimed:bot.quickPrivate === true,
+        needsClaim:unclaimedQuick(bot), canLock:!bot.quickPrivate && !bot.allowedChatIds?.length && bot.allowedOpenIds?.length<=1,
+        owner:bot.allowedOpenIds?.length===1 ? "…" + bot.allowedOpenIds[0].slice(-6) : ""};
+    },
+    async change({id,revision,version,action}) {
+      const bot = await botStore.get(id);
+      if (!bot || bot.updatedAt!==revision) throw new Error("连接设置已变化，请刷新后重试。");
+      if (action==="lock") {
+        checkRemoval(bot);
+        if (removing.has(id) || serviceManager.isBusy(id)) throw locked("请等待机器人空闲。");
+        publishing.add(id);
+        try {
+          const lockedBot = await serviceManager.lockPrivate(id,revision);
+          if (unclaimedQuick(lockedBot)) return {pairing:await bindingManager.continueQuick(id)};
+          await serviceManager.start(id);
+          return {locked:true};
+        } finally { publishing.delete(id); }
+      }
+      if (!["enable","disable"].includes(action)) throw new Error("不支持的操作");
+      return changeAccess(bot,{revision,version,enabled:action==="enable"});
+    },
+    check:remote.diagnose
+  } : null;
+
   async function handleApi(req, res, url) {
+    if (desktop && url.pathname.startsWith("/api/plugin/")) return json(res,404,{error:"仅限插件内部接口"});
+    if (req.method === "GET" && url.pathname === "/api/plugin/info") {
+      return json(res, 200, { apiVersion: 1, quickPrivateChat:Boolean(quickClaims), recoverPrivateChat:Boolean(quickClaims), models: await readModelCatalog(undefined, { includeEfforts: true }),
+        ...(quickClaims ? {removeBot:true, runtimeVersion:options.pluginVersion} : {}),
+        ...(remote ? {desktopMode:true,desktopEligible:(await botStore.list()).filter(remote.eligible).length} : {}),
+        sandboxes: BOT_SANDBOXES, reasoningEfforts: BOT_EFFORTS });
+    }
+    const link = remote && url.pathname.match(/^\/api\/plugin\/bots\/([a-zA-Z0-9_-]{1,100})\/remote$/);
+    if (link && ["GET","POST"].includes(req.method)) {
+      const id = link[1], bot = await botStore.get(id);
+      if (!bot) throw Object.assign(new Error("未找到此机器人"), {statusCode:404});
+      if (req.method === "GET") return json(res, 200, await remote.info(bot));
+      const input = await readBody(req);
+      return json(res, 200, await changeAccess(bot,input));
+    }
+    const removal = quickClaims && url.pathname.match(/^\/api\/plugin\/bots\/([a-zA-Z0-9_-]{1,100})\/removal$/);
+    if (removal && ["GET","POST"].includes(req.method)) {
+      const id=removal[1];
+      if (removing.has(id)) throw locked("此机器人正在移除。");
+      const bot=await botStore.get(id);
+      if (!bot) throw Object.assign(new Error("未找到此机器人"), {statusCode:404});
+      checkRemoval(bot);
+      if (req.method === "GET") {
+        if (serviceManager.isBusy(id)) throw locked("请等待机器人任务完成后移除。");
+        return json(res,200,{botId:id,name:bot.name,platform:bot.platform,revision:bot.updatedAt});
+      }
+      const {expectedUpdatedAt} = await readBody(req);
+      if (typeof expectedUpdatedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expectedUpdatedAt))
+        throw Object.assign(new Error("缺少已确认的配置版本"), {statusCode:400});
+      if (removing.has(id)) throw locked("此机器人正在移除。");
+      removing.add(id);
+      try {
+        await serviceManager.remove(id,expectedUpdatedAt,checkRemoval,key=>bindingManager.forgetBot(key));
+        remote?.forget(id);
+        return json(res,200,{removed:true,botId:id});
+      } finally { removing.delete(id); }
+    }
+    if (req.method === "GET" && url.pathname === "/api/plugin/sessions") {
+      const { store } = await getSessionStore(url.searchParams.get("botId"));
+      const records = await store.list();
+      return json(res, 200, { total: records.length, sessions: records.slice(0, 100).map((s) => ({
+        sessionKey: s.sessionKey, title:s.title, nativePrepared:s.nativePrepared===true, threadId: s.threadId, updatedAt: s.updatedAt,
+        turns: s.history?.length || 0, compressed: Boolean(s.compressedSummary)
+      })) });
+    }
+    if(quickClaims && req.method==="POST" && url.pathname==="/api/plugin/sessions/publish"){
+      return json(res,200,await publishSession(await readBody(req)));
+    }
     if (req.method === "POST" && url.pathname === "/api/codex/status") {
       return json(res, 200, await codexStatus.refresh());
     }
     const platformCliMatch = url.pathname.match(/^\/api\/platform-cli\/([a-zA-Z0-9_-]{1,100})(?:\/(check|authorize|cancel|enable))?$/);
     if (platformCliMatch) {
+      if (removing.has(platformCliMatch[1])) throw locked("此机器人正在移除。");
       const bot = await botStore.get(platformCliMatch[1]);
       if (!bot) throw Object.assign(new Error("机器人不存在"), { statusCode: 404 });
       const action = platformCliMatch[2];
@@ -190,9 +323,24 @@ export function createManagerServer(config, options = {}) {
       if (maintenanceManager.getStatus().state === "running") throw new Error("请等待工具更新完成后再授权");
       if (url.pathname === "/api/cli/configure" && (await cliTaskManager.getStatus()).authTask?.running) throw new Error("请先完成或取消正在进行的用户授权");
     }
+    if (quickClaims && req.method === "POST" && url.pathname === "/api/plugin/quick-bindings") {
+      if (maintenanceManager.getStatus().state === "running") throw new Error("请等待更新完成后再绑定");
+      const {platform, name, autoStart} = await readBody(req);
+      return json(res, 202, bindingManager.start({platform, name, quick:true, autoStart:autoStart === true}));
+    }
+    const resumeQuick = quickClaims && url.pathname.match(/^\/api\/plugin\/quick-bots\/([a-zA-Z0-9_-]{1,100})\/(resume|repair)$/);
+    if (resumeQuick && req.method === "POST") {
+      if (removing.has(resumeQuick[1])) throw locked("此机器人正在移除。");
+      if (maintenanceManager.getStatus().state === "running") throw new Error("请等待更新完成后再继续验证");
+      return json(res, 200, await bindingManager.continueQuick(resumeQuick[1],resumeQuick[2] === "repair"));
+    }
+    const quickMatch = quickClaims && url.pathname.match(/^\/api\/plugin\/quick-bindings\/([a-f0-9-]{36})(\/retry)?$/);
+    if (quickMatch && req.method === "GET" && !quickMatch[2]) return json(res, 200, await bindingManager.quickStatus(quickMatch[1]));
+    if (quickMatch?.[2] && req.method === "POST") return json(res, 200, await bindingManager.retryQuick(quickMatch[1]));
     if (req.method === "POST" && url.pathname === "/api/bindings") {
       if (maintenanceManager.getStatus().state === "running") throw new Error("请等待更新完成后再绑定");
-      return json(res, 202, bindingManager.start(await readBody(req)));
+      const {platform, name, configureFirst} = await readBody(req);
+      return json(res, 202, bindingManager.start({platform, name, configureFirst}));
     }
     const bindingMatch = url.pathname.match(/^\/api\/bindings\/([a-f0-9-]+)(\/poll)?$/);
     if (bindingMatch) {
@@ -268,6 +416,24 @@ export function createManagerServer(config, options = {}) {
 
     if (req.method === "POST" && url.pathname === "/api/bots") {
       const body = await readBody(req);
+      if (desktop && (publishing.has(body.id) || quickClaims.redeeming(body.id))) throw locked("请等待当前确认完成。");
+      if (desktop) {
+        const current = body.id ? await botStore.get(body.id) : null;
+        if (body.id && !current) throw locked("连接已移除，请刷新。");
+        if (unclaimedQuick(current)) throw locked("请先完成本人私聊验证，再修改配置。");
+        if (current) body.expectedUpdatedAt ??= current.updatedAt;
+        // Ownership comes from a verified scan, DM proof or native confirmation, not a form post.
+        delete body.quickPrivate;
+        if (current?.quickPrivate) {
+          body.allowedChatIds = current.allowedChatIds;
+          body.allowedOpenIds = current.allowedOpenIds;
+          body.appId = current.appId;
+        }
+        const allowed = [body.allowedOpenIds ?? current?.allowedOpenIds, body.allowedChatIds ?? current?.allowedChatIds];
+        if ((body.sandbox ?? current?.sandbox) === "workspace-write" && !allowed.some(ids => String(ids || "").replace(/[,\s]/g,"")))
+          throw new Error("请先指定允许的用户或会话，再开放工作区写入权限。");
+      }
+      if (removing.has(body.id)) throw locked("此机器人正在移除。");
       if (platformCliManager.isActive(body.id)) throw new Error("请先完成或取消此机器人的 CLI 授权");
       const bot = await botStore.save(body);
       return json(res, 200, {
@@ -278,6 +444,16 @@ export function createManagerServer(config, options = {}) {
     const deleteBotMatch = url.pathname.match(/^\/api\/bots\/([^/]+)$/);
     if (req.method === "DELETE" && deleteBotMatch) {
       const botId = decodeURIComponent(deleteBotMatch[1]);
+      if (desktop) {
+        const bot = await botStore.get(botId);
+        if (!bot || removing.has(botId)) throw locked("连接不存在或正在移除。");
+        removing.add(botId);
+        try {
+          await serviceManager.remove(botId,bot.updatedAt,checkRemoval,key=>bindingManager.forgetBot(key));
+          remote.forget(botId);
+          return json(res,200,{ok:true});
+        } finally { removing.delete(botId); }
+      }
       if (platformCliManager.isActive(botId)) throw new Error("请先完成或取消此机器人的 CLI 授权");
       const entry = (await serviceManager.listStatuses()).find((item) => item.bot.id === botId);
       if (entry?.service.queue.activeCount || entry?.service.queue.pendingCount) throw new Error("请等待机器人任务完成后移除连接");
@@ -419,6 +595,7 @@ export function createManagerServer(config, options = {}) {
       if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
         return json(res, 403, { error: "管理服务仅允许通过本机地址访问" });
       }
+      if (options.privateRequest && await options.privateRequest(req, res, url)) return;
 
       if (url.pathname.startsWith("/api/")) {
         if (!["GET", "HEAD"].includes(req.method) && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) {
@@ -460,16 +637,22 @@ export function createManagerServer(config, options = {}) {
 
   return {
     getAddress() { return server.address(); },
-    async getShutdownStatus() {
+    desktopBridge,
+    checkDesktopIndex:remote?.diagnose,
+    async getShutdownStatus({connectionKey} = {}) {
       const entries = await serviceManager.listStatuses();
-      return { busy: entries.some(({ service }) => service.queue.activeCount || service.queue.pendingCount) || maintenanceManager.getStatus().state === "running" };
+      return { busy: removing.size > 0 || publishing.size > 0 || Boolean(serviceManager.changing?.()) || entries.some(({ service }) => service.queue.activeCount || service.queue.pendingCount) ||
+        maintenanceManager.getStatus().state === "running" || bindingManager.isActive() || Boolean(quickClaims?.busy()) ||
+        platformCliManager.isActive() || Boolean(cliTaskManager.isActive?.()),
+        ...(connectionKey ? {keys:entries.filter(e=>["running","starting"].includes(e.service.state)).map(e=>connectionKey(e.bot))} : {}) };
     },
     async start() {
       await new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(config.manager.port, config.manager.host, resolve);
+        if (options.socketPath) server.listen(options.socketPath, resolve);
+        else server.listen(config.manager.port, config.manager.host, resolve);
       });
-      void serviceManager.startAutoStartBots().catch((error) => {
+      void (quickClaims && options.restoreConnection ? serviceManager.restoreConnections(options.restoreConnection) : serviceManager.startAutoStartBots()).catch((error) => {
         console.error("Failed to auto-start bots", error);
       });
     },

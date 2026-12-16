@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import {codexForLaunch} from "./pluginCodexExecutable.js";
 
 export function buildCodexStatusCommand(codex, args, platform = process.platform) {
   if (codex.cliMode === "npx") return null;
@@ -27,12 +28,14 @@ export function createCodexStatusMonitor(config, options = {}) {
   let pending;
 
   async function check() {
-    const versionCommand = buildCodexStatusCommand(config.codex, ["--version"]);
+    let codex;
+    try {codex=await codexForLaunch(config.codex);}catch{return {state:"unavailable",version:"",authMode:""};}
+    const versionCommand = buildCodexStatusCommand(codex, ["--version"]);
     if (!versionCommand) return { state: "unchecked", version: "", authMode: "" };
     const versionResult = await run(versionCommand.command, versionCommand.args);
     if (versionResult.code !== 0) return { state: versionResult.timedOut ? "timeout" : "unavailable", version: "", authMode: "" };
     const version = versionResult.output.match(/codex(?:-cli)?\s+(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/i)?.[1] || "";
-    const authCommand = buildCodexStatusCommand(config.codex, ["login", "status"]);
+    const authCommand = buildCodexStatusCommand(codex, ["login", "status"]);
     const authResult = await run(authCommand.command, authCommand.args);
     if (authResult.timedOut) return { state: "timeout", version, authMode: "" };
     if (/not logged in/i.test(authResult.output)) return { state: "unauthorized", version, authMode: "" };

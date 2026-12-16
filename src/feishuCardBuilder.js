@@ -45,9 +45,9 @@ function failureSummary(errorText, maxChars) {
   return summarizeText(reason, maxChars) || "执行未完成，请在管理界面的会话记录中查看详情。";
 }
 
-export function buildInitialStreamingCard() {
+export function buildInitialStreamingCard(line = "正在准备任务") {
   const card = compactCard(
-    buildStreamingCardContent({ statusText: "Received", startedAt: Date.now(), progressLines: ["正在准备任务"] }),
+    buildStreamingCardContent({ statusText: "Received", startedAt: Date.now(), progressLines: [line] }),
     "已接收，正在准备任务"
   );
   card.config.streaming_mode = true;

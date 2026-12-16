@@ -17,6 +17,9 @@ export function setupConnections({ $, state, api, post, escapeHtml: esc, status,
   let maintenanceState;
   let requestedAction;
   const dialog = $("bind-dialog");
+  const native = window.desktopBridge;
+  let mode;
+  let modeRequest = 0;
   const active = (task) => ["starting", "waiting", "scanned", "binding"].includes(task?.state);
   const platformBadge = (platform) => '<span class="platform-logo platform-' + platform + '" aria-hidden="true">' + icon("platform-" + platform) + '</span>';
 
@@ -33,9 +36,11 @@ export function setupConnections({ $, state, api, post, escapeHtml: esc, status,
     $("connection-gallery").hidden = detail;
     $("connection-detail").hidden = !detail;
     const entry = selectedBot();
+    void renderDesktop(detail && !state.creating ? entry : null);
     const platform = entry?.bot.platform || "feishu";
     $("feishu-authorization").hidden = platform !== "feishu";
     $("connection-help").textContent = (platform === "feishu" ? "扫码绑定后，在飞书中给机器人发送消息即可开始。已有应用也支持手动接入。" : "扫码授权后即可收发文本消息；群聊请使用配置的命令前缀。") + " 机器人可调用本机 Codex，请仅与可信联系人分享，并按需在高级设置限制用户与会话。";
+    if (native) $("connection-help").textContent = "私聊发送问题即可开始。用 /new 切换话题，/skill 技能名 任务 调用技能。语音需要平台提供转写或本机已安装离线转写工具。";
     $("editor-description").textContent = (platforms[platform]?.[0] || "机器人") + "连接 · 配置只保存在本机";
     $("app-id-label").textContent = platform === "wecom" ? "Bot ID" : platform === "dingtalk" ? "Client ID" : platform === "weixin" ? "机器人 ID" : "App ID";
     $("app-secret-label").textContent = platform === "weixin" ? "机器人 Token" : platform === "dingtalk" ? "Client Secret" : "App Secret";
@@ -60,10 +65,82 @@ export function setupConnections({ $, state, api, post, escapeHtml: esc, status,
     }).join("") + '<button class="connection-card add-connection-card" id="add-connection-card"><span class="add-symbol">' + icon("plus") + '</span><h2>添加连接</h2><p>飞书 / 企业微信 / 微信 / 钉钉</p></button>');
   }
 
+  async function renderDesktop(entry) {
+    const token = ++modeRequest;
+    const bot = entry?.bot;
+    const panel = $("desktop-bridge");
+    if (!native || !bot || mode?.id !== bot.id || mode.revision !== bot.updatedAt) {
+      panel.hidden = true;
+      $("desktop-mode-result").textContent = "";
+      mode = null;
+    }
+    if (!native || !bot) return;
+    try {
+      const link = await native.request("info", bot.id);
+      if (token !== modeRequest) return;
+      mode = { ...link, id: bot.id, platform: bot.platform || "feishu" };
+      const action = link.enabled ? "disable" : link.needsClaim ? "resume" :
+        link.eligible ? "enable" : link.canLock ? "lock" : "";
+      const change = $("desktop-mode-change");
+      change.hidden = !action;
+      change.dataset.action = action;
+      change.textContent = { disable:"关闭电脑模式", resume:"继续验证", enable:"开启电脑模式", lock:"切换为本人私聊" }[action] || "";
+      $("desktop-mode-repair").hidden = !link.needsClaim || mode.platform !== "feishu";
+      $("desktop-mode-commands").hidden = !link.enabled;
+      $("desktop-mode-state").textContent = link.enabled ? "已开启" : link.needsClaim ? "待验证" : "未开启";
+      $("desktop-mode-summary").textContent = link.enabled ?
+        "仅限本人私聊 " + link.owner + "，可访问当前账号的电脑会话，使用对应项目的权限。保存机器人配置后需重新开启。" :
+        link.needsClaim ? "先用本人的账号私聊验证。收不到消息时可检查应用授权。" :
+        link.eligible ? "仅限本人私聊 " + link.owner + "。开启后可查看、接续电脑上的其他 Codex 会话，并使用项目权限。" :
+        link.canLock ? "普通连接使用机器人的独立设置。切换为本人私聊后，可按需开启电脑模式。" :
+        "电脑模式需要启用会话记忆，且仅限已验证的单人私聊，不适用于群聊或多人连接。";
+      panel.hidden = false;
+    } catch {
+      if (token === modeRequest) {
+        panel.hidden = true;
+        mode = null;
+      }
+    }
+  }
+
+  function manageMode(action) {
+    const target = mode;
+    if (!target || !native || state.busy) return;
+    runAction(null, async () => {
+      const {id, revision, version, platform} = target;
+      if (state.drafts.has(id)) throw new Error("请先保存当前机器人设置。");
+      if (action === "repair" || action === "resume") return begin(platform, () => native.request(action, id));
+      const result = await native.request("change", {id, revision, version, action});
+      if (result.cancelled) return;
+      state.formKey = null;
+      $("desktop-mode-result").textContent = "";
+      if (result.pairing) await begin(platform, () => result.pairing);
+      await refreshAll();
+    });
+  }
+  $("desktop-mode-change").addEventListener("click", event => manageMode(event.currentTarget.dataset.action));
+  $("desktop-mode-repair").addEventListener("click", () => manageMode("repair"));
+  $("desktop-mode-check").addEventListener("click", event => runAction(event.currentTarget, async () => {
+    if (!mode || !native) return;
+    const {id, version} = mode;
+    const output = $("desktop-mode-result");
+    output.textContent = "正在检查 Codex 登录与会话列表…";
+    const result = await native.request("check", id);
+    if (mode?.id !== id || mode.version !== version) return;
+    output.textContent = result.state !== "ready" ? result.reason || "请检查本机 Codex 登录状态。" :
+      mode.enabled && !result.authorizedBots ? "当前账号未授权，请关闭后重新开启电脑模式。" :
+      "Codex 已登录 · 会话列表可用（" + result.listMs + " ms）";
+  }));
+
+  const cancel = id => native ? native.request("cancel", id) : api("/api/bindings/" + id, { method:"DELETE" });
   async function stopBinding() {
     generation += 1; clearTimeout(pollTimer);
     const current = binding; binding = null;
-    if (current?.id && active(current)) await api("/api/bindings/" + current.id, { method: "DELETE" });
+    $("binding-code").textContent = "";
+    $("binding-proof").hidden = true;
+    $("binding-qr").removeAttribute("src");
+    $("binding-link").removeAttribute("href");
+    if (current?.id && active(current)) await cancel(current.id);
   }
 
   async function openAdd() {
@@ -90,29 +167,63 @@ export function setupConnections({ $, state, api, post, escapeHtml: esc, status,
     $("binding-link").hidden = !active(task) || !/^https:\/\//.test(task.verificationUrl || "");
     if (!$("binding-link").hidden) $("binding-link").href = task.verificationUrl;
     $("binding-expiry").textContent = active(task) ? "二维码有效期至 " + new Date(task.expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : "";
+    const q = task.quick;
+    $("binding-permission-note").hidden = Boolean(q);
+    $("binding-proof").hidden = q?.phase !== "claim";
+    $("binding-code").textContent = q?.phase === "claim" ? "/pair " + q.code + " 你好" : "";
+    $("retry-binding").textContent = "重新生成";
+    if (!q) return;
+    $("binding-qr").removeAttribute("src");
+    $("binding-link").removeAttribute("href");
+    $("binding-message").textContent = ({
+      starting:"授权成功，正在连接消息服务…",
+      claim:"请将下方消息私发给机器人，验证后即可开始对话。",
+      ready:"已连接，直接私聊机器人即可开始。",
+      expired:"连接码已过期，重新验证即可，无需再次绑定。",
+      error:"已保存绑定，但消息服务未连通。请重试或检查连接设置。",
+      existing:"已绑定过此机器人，原连接保持不变。"
+    })[q.phase] || task.message;
+    $("binding-placeholder").hidden = q.phase !== "starting";
+    $("binding-message").classList.toggle("binding-error", q.phase === "error");
+    $("binding-result").hidden = ["claim","starting"].includes(q.phase);
+    $("retry-binding").hidden = !["expired","error"].includes(q.phase);
+    $("retry-binding").textContent = q.phase === "expired" ? "重新验证" : "重试连接";
+    if (q.phase === "claim") $("binding-expiry").textContent = "仅本人使用，有效至 " + new Date(q.expiresAt).toLocaleTimeString("zh-CN");
   }
 
-  async function begin(platform) {
+  async function begin(platform, resume) {
     await stopBinding();
     const token = generation;
-    binding = await post("/api/bindings", { platform, name: $("binding-name").value.trim() });
-    if (token !== generation) { await api("/api/bindings/" + binding.id, { method: "DELETE" }); binding = null; return; }
+    const payload = { platform, name: $("binding-name").value.trim() };
+    const initial = await (resume ? resume() : native ? native.request("start", payload) : post("/api/bindings", payload));
+    if (token !== generation) { if (active(initial)) await cancel(initial.id); return; }
+    binding = initial;
+    if (!dialog.open) dialog.showModal();
     renderBinding(binding);
     let failures = 0;
     async function poll() {
       const current = binding;
       if (token !== generation || !dialog.open || !current) return;
       try {
-        const result = await api("/api/bindings/" + current.id + (current.state === "starting" ? "" : "/poll"), { method: current.state === "starting" ? "GET" : "POST" });
+        const result = native ? await native.request("status", current.id) :
+          await api("/api/bindings/" + current.id + (current.state === "starting" ? "" : "/poll"), { method: current.state === "starting" ? "GET" : "POST" });
         if (token !== generation) return;
         failures = 0; binding = result; renderBinding(result);
-        if (result.state === "connected") { await refreshAll(); return; }
-        if (!active(result)) return;
+        const pending = ["claim","starting"].includes(result.quick?.phase);
+        if (result.state === "connected" && !pending) {
+          if (!state.drafts.has(result.botId) && state.selectedBotId === result.botId) state.formKey = null;
+          await refreshAll();
+          return;
+        }
+        if (!pending && !active(result)) return;
       } catch (error) {
         if (token !== generation) return;
         failures += 1;
         $("binding-message").textContent = failures < 3 ? "网络暂时不可用，正在重试…" : error.message;
-        if (failures >= 3) { renderBinding({ ...binding, state: "error", message: error.message }); return; }
+        if (failures >= 3) {
+          renderBinding({ ...binding, quick:undefined, state:"error", message:"无法刷新绑定状态，请重试。" });
+          return;
+        }
       }
       if (token === generation) pollTimer = setTimeout(poll, 1800);
     }
@@ -133,7 +244,18 @@ export function setupConnections({ $, state, api, post, escapeHtml: esc, status,
   $("back-connections").addEventListener("click", showGallery);
   $("close-bind").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => { void stopBinding().catch((error) => showToast(error.message, true)); });
-  $("retry-binding").addEventListener("click", (event) => runAction(event.currentTarget, () => begin(binding.platform)));
+  $("copy-binding-code").addEventListener("click", event => runAction(event.currentTarget, async () => {
+    if (binding?.quick?.phase !== "claim" || Date.now() >= binding.quick.expiresAt) throw new Error("请重新验证。");
+    await navigator.clipboard.writeText($("binding-code").textContent);
+    showToast("已复制，请私发给机器人");
+  }));
+  $("retry-binding").addEventListener("click", () => runAction(null, () => {
+    const current = binding;
+    if (!current) return;
+    if (current.quick?.phase === "expired") return begin(current.platform, () => native.request("resume", current.botId));
+    if (current.quick?.phase === "error") return begin(current.platform, () => native.request("retry", current.id));
+    return begin(current.platform);
+  }));
   $("binding-result").addEventListener("click", (event) => runAction(event.currentTarget, async () => {
     const botId = binding.botId; dialog.close(); await selectBot(botId); setView("connections"); showDetail();
   }));

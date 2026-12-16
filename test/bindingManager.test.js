@@ -7,17 +7,32 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { createBindingManager } from "../src/bindingManager.js";
 import { createBotStore } from "../src/botStore.js";
+import { createQuickClaims } from "../src/quickChat.js";
 import { trustedWeixinBase } from "../src/platforms.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+test("plugin QR provisioning stages a restricted bot and a repeat scan never rotates live credentials", async (t) => {
+  const begin = { data: { scode: "fixture", auth_url: "https://work.weixin.qq.com/test" } };
+  const finish = secret => ({ data: { status: "success", bot_info: { botid: "new-bot", secret } } });
+  const f = await fixture(t, [begin, finish("first"), begin, finish("second")]);
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    const s = f.manager.start({ platform: "wecom", configureFirst: true }); await f.waitReady(s.id);
+    ids.push((await f.manager.get(s.id, true)).botId);
+  }
+  assert.equal(ids[0], ids[1]); assert.deepEqual(f.starts, []);
+  const [b] = await f.store.list(); assert.equal(b.appSecret, "first"); assert.equal(b.autoStart, false);
+  assert.equal(b.requireAccessList, true); assert.equal(b.sandbox, "read-only"); assert.equal(b.attachmentsEnabled, false);
+});
 async function fixture(t, responses, extras = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bridge-bind-"));
   const store = createBotStore(path.join(dir, "bots.json"));
   const starts = [];
   const calls = [];
   const config = { codex: { workdir: dir }, cli: { bin: "lark-cli", configDir: path.join(dir, "existing") }, runtime: { managerStateDir: dir } };
-  const manager = createBindingManager(config, store, { async start(id) { starts.push(id); } }, {
-    qr: async () => "data:image/png;base64,test", ...extras,
+  const claims=extras.quickEnabled ? createQuickClaims(store) : null;
+  const manager = createBindingManager(config, store, { async start(id) { starts.push(id); }, transportState(id) {return starts.includes(id)?"running":"stopped";} }, {
+    qr: async () => "data:image/png;base64,test", quickClaims:claims, ...extras,
     async fetch(url, options) { calls.push({ url, options }); const value = responses.shift(); if (value instanceof Error) throw value; return { ok: true, json: async () => value }; }
   });
   t.after(async () => { manager.close(); await fs.rm(dir, { recursive: true, force: true }); });
@@ -26,7 +41,7 @@ async function fixture(t, responses, extras = {}) {
     for (let i = 0; i < 100; i++) { value = await manager.get(id); if (value.state !== "starting") break; await tick(); }
     return value;
   }
-  return { manager, store, starts, calls, dir, waitReady };
+  return { manager, store, starts, calls, dir, waitReady, claims };
 }
 
 test("WeCom QR binding persists credentials but never exposes them in polling responses", async (t) => {
@@ -178,8 +193,8 @@ test("rebinding an existing bot refreshes credentials without duplicating its ca
 test("Feishu authorization uses a private CLI config directory and resolves keychain references", async (t) => {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
   let invocation;
-  const f = await fixture(t, [], { spawn(command, args, options) { invocation = { command, args, options }; return child; }, resolveSecret: async () => "resolved-secret" });
-  const s = f.manager.start({ platform: "feishu" });
+  const f = await fixture(t, [], { quickEnabled:true, spawn(command, args, options) { invocation = { command, args, options }; return child; }, resolveSecret: async () => "resolved-secret" });
+  const s = f.manager.start({ platform: "feishu", configureFirst:true });
   for (let i = 0; i < 100 && !invocation; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   const configDir = invocation.options.env.LARKSUITE_CLI_CONFIG_DIR;
   assert.equal(configDir.startsWith(f.dir), true);
@@ -190,6 +205,78 @@ test("Feishu authorization uses a private CLI config directory and resolves keyc
   child.emit("close", 0);
   for (let i = 0; i < 100 && (await f.manager.get(s.id)).state !== "connected"; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal((await f.store.list())[0].appSecret, "resolved-secret");
+  assert.equal((await f.manager.get(s.id)).quick,undefined);assert.deepEqual(f.starts,[]);
+});
+
+function sdkFixture() {
+  const calls=[];
+  const registerFeishu = opts => new Promise((resolve,reject) => {
+    calls.push({opts,resolve,reject}); opts.onQRCodeReady({url:"https://accounts.feishu.cn/test",expireIn:90});
+    opts.signal.addEventListener("abort",()=>reject({code:"abort"}),{once:true});
+  });
+  return {registerFeishu,calls};
+}
+async function waitForPhase(f,id,phase) {
+  for (let i=0;i<120;i++) {
+    const s=await f.manager.quickStatus(id); if (s.state===phase || s.quick?.phase===phase) return s;
+    await new Promise(r=>setTimeout(r,4));
+  }
+  assert.fail("missing phase "+phase);
+}
+test("native Feishu registration explicitly requests DM events and binds only the platform-verified scanner",async t=>{
+  const sdk=sdkFixture(), f=await fixture(t,[],{quickEnabled:true,registerFeishu:sdk.registerFeishu});
+  const s=f.manager.start({platform:"feishu",quick:true});
+  const {opts,resolve}=sdk.calls[0];
+  assert.deepEqual(opts.addons.events.items.tenant,["im.message.receive_v1"]);
+  assert.deepEqual(opts.addons.scopes.tenant,["im:message.p2p_msg:readonly","im:message:send_as_bot"]);
+  resolve({client_id:"cli_app",client_secret:"private",user_info:{open_id:"ou_confirmed",tenant_brand:"lark"}});
+  const state=await waitForPhase(f,s.id,"ready"), saved=await f.store.get(state.botId);
+  assert.deepEqual(saved.allowedOpenIds,["ou_confirmed"]);assert.equal(saved.platformConfig.brand,"lark");
+  assert.equal(state.quick.feishuAppId,"cli_app");assert.equal(state.quick.code,undefined);
+  assert.ok(!JSON.stringify(state).includes("ou_confirmed"));
+});
+test("an existing unclaimed Feishu app can resume locally and explicitly reauthorize that same app only",async t=>{
+  const sdk=sdkFixture(), f=await fixture(t,[],{quickEnabled:true,registerFeishu:sdk.registerFeishu});
+  const b=await f.store.save({id:"bot-one",platform:"feishu",appId:"cli_same",appSecret:"secret",quickPrivate:true,
+    sandbox:"read-only",autoStart:false,requireAccessList:true});
+  const pending=await f.manager.continueQuick(b.id);const claim=await waitForPhase(f,pending.id,"claim");
+  assert.equal((await f.manager.continueQuick(b.id)).quick.code,claim.quick.code);assert.equal(sdk.calls.length,0);
+  for (const [id,secret,ok] of [["cli_other","secret",false],["cli_same","different",false],["cli_same","secret",true]]) {
+    const s=await f.manager.continueQuick(b.id,true), {opts,resolve}=sdk.calls.at(-1);
+    assert.equal(opts.appId,b.appId);assert.equal((await f.manager.continueQuick(b.id,true)).id,s.id);
+    resolve({client_id:id,client_secret:secret,user_info:{open_id:"ou_verified"}});
+    await waitForPhase(f,s.id,ok?"ready":"error");
+    const saved=await f.store.get(b.id);
+    assert.equal(saved.appSecret,b.appSecret);assert.deepEqual(saved.allowedOpenIds,ok?["ou_verified"]:[]);
+    assert.equal((await f.store.list()).length,1);
+  }
+  assert.equal((await f.manager.quickStatus(pending.id)).quick.phase,"ready");
+  await assert.rejects(f.manager.continueQuick(b.id,true)); await assert.rejects(f.manager.continueQuick(b.id));
+});
+test("Feishu absent scanner requires a DM proof; cancelling a provider flow cannot complete it later",async t=>{
+  const sdk=sdkFixture(), f=await fixture(t,[],{quickEnabled:true,registerFeishu:sdk.registerFeishu});
+  const a=f.manager.start({platform:"feishu",quick:true});sdk.calls[0].resolve({client_id:"cli_one",client_secret:"secret",user_info:{open_id:"not-an-open-id"}});
+  const state=await waitForPhase(f,a.id,"claim");assert.ok(state.quick.code);assert.deepEqual((await f.store.get(a.id)).allowedOpenIds,[]);
+  const s=f.manager.start({platform:"feishu",quick:true});f.manager.cancel(s.id);assert.equal(sdk.calls[1].opts.signal.aborted,true);
+  sdk.calls[1].resolve({client_id:"cli_other",client_secret:"late"});await tick();
+  assert.equal((await f.manager.quickStatus(s.id)).state,"cancelled");assert.equal((await f.store.list()).length,1);
+});
+
+test("a quick rescan resumes a pending private claim; an already paired bot and its credentials stay untouched", async t => {
+  const begin={data:{scode:"x",auth_url:"https://example.com/q"}};
+  const end=secret=>({data:{status:"success",bot_info:{botid:"same",secret}}});
+  const f=await fixture(t,[begin,end("one"),begin,end("one"),begin,end("changed")],{quickEnabled:true,quickPollMs:5});
+  async function scan(){
+    const s=f.manager.start({platform:"wecom",quick:true});
+    for(let n=0;n<150;n++){const v=await f.manager.quickStatus(s.id);if(v.quick?.phase && v.quick.phase!=="starting")return v;await new Promise(r=>setTimeout(r,5));}
+    assert.fail("no quick status");
+  }
+  const first=await scan(),again=await scan();
+  assert.equal(again.quick.code,first.quick.code);assert.equal(f.starts.length,1);
+  await f.claims.redeem(first.botId,"owner","/pair "+first.quick.code);
+  const saved=await f.store.get(first.botId), duplicate=await scan();
+  assert.equal(duplicate.quick.phase,"existing");assert.equal(duplicate.quick.code,undefined);
+  assert.deepEqual(await f.store.get(first.botId),saved);assert.equal(f.starts.length,1);
 });
 
 test("WeChat endpoints cannot forward tokens to arbitrary hosts", () => {
@@ -197,4 +284,22 @@ test("WeChat endpoints cannot forward tokens to arbitrary hosts", () => {
   for (const url of ["http://ilinkai.weixin.qq.com", "https://weixin.qq.com.attacker.test", "https://user:pass@weixin.qq.com", "https://weixin.qq.com:8443"]) {
     assert.throws(() => trustedWeixinBase(url), /不可信/);
   }
+});
+
+test("quick scan only adopts an untouched offline legacy staging record with matching credentials",async t=>{
+  const start={data:{scode:"x",auth_url:"https://example.com/q"}}, finish=secret=>({data:{status:"success",bot_info:{botid:"bot",secret}}});
+  const f=await fixture(t,[start,finish("original"),start,finish("different"),start,finish("original")],{quickEnabled:true,quickPollMs:4});
+  const old=f.manager.start({platform:"wecom",configureFirst:true});await f.waitReady(old.id);await f.manager.get(old.id,true);
+  const before=await f.store.get(old.id);
+  async function scan(){
+    const s=f.manager.start({platform:"wecom",quick:true});
+    for(let i=0;i<150;i++){const r=await f.manager.quickStatus(s.id);if(["claim","existing"].includes(r.quick?.phase))return r;await new Promise(ok=>setTimeout(ok,5));}
+    assert.fail("scan did not settle");
+  }
+  assert.equal((await scan()).quick.phase,"existing");assert.deepEqual(await f.store.get(old.id),before);
+  assert.equal((await scan()).botId,old.id);
+  const after=await f.store.get(old.id);assert.equal(after.quickPrivate,true);assert.equal(after.appSecret,before.appSecret);assert.deepEqual(after.allowedOpenIds,[]);
+  const untouched=await f.store.save({...before,id:"different-record",appId:"other",createdAt:undefined});
+  await f.store.update(untouched.id,{name:"operator-edited"});
+  assert.equal(await f.store.adoptUnconfigured(untouched.id,"wecom",{appId:"other",appSecret:"original"},"",false),null);
 });

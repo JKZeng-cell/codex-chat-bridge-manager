@@ -12,7 +12,7 @@ import {
   sendReplyAttachments as sendReplyAttachmentsViaBridge
 } from "./feishuAttachments.js";
 import { FlushController } from "./flushController.js";
-import { cleanCodexCliNoise, describeCodexEvent, summarizeText } from "./utils.js";
+import { cleanCodexCliNoise, describeCodexEvent, summarizeText, withDeadline } from "./utils.js";
 
 function encodePostMessage(markdown) {
   return JSON.stringify({
@@ -34,6 +34,12 @@ function isRateLimitError(error) {
   return extractApiCode(error) === 230020;
 }
 
+function checked(response) {
+  if (response?.code && Number(response.code) !== 0) throw Object.assign(new Error("飞书拒绝消息请求"), {code:response.code});
+  return response;
+}
+const warn = (message, error) => console.warn(message, Number(extractApiCode(error)) || "transport");
+
 function buildCardKitPayload(cardId) {
   return JSON.stringify({
     type: "card",
@@ -43,7 +49,7 @@ function buildCardKitPayload(cardId) {
   });
 }
 
-export function createFeishuRunReporter({ client, config, context, attachmentHelpers = {} }) {
+export function createFeishuRunReporter({ client, config, context, attachmentHelpers = {}, heartbeatMs = 12000, timeoutMs = 7000 }) {
   const parseReplyAttachments = attachmentHelpers.extractReplyAttachments || extractReplyAttachments;
   const prepareReplyAttachments = attachmentHelpers.resolveReplyAttachments || resolveReplyAttachments;
   const sendReplyAttachments = attachmentHelpers.sendReplyAttachments || sendReplyAttachmentsViaBridge;
@@ -53,6 +59,8 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
   const progressLines = [];
   const answerItems = new Map();
   let finalized = false;
+  let heartbeat, receipt;
+  const bounded = work => withDeadline(work, timeoutMs, "飞书未及时确认消息操作");
   let createMessagePromise = null;
   let operationChain = Promise.resolve();
 
@@ -102,7 +110,7 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
     }
 
     try {
-      const response = await client.im.v1.messageReaction.create({
+      const response = await withDeadline(client.im.v1.messageReaction.create({
         path: {
           message_id: context.messageId
         },
@@ -111,21 +119,21 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
             emoji_type: emojiType
           }
         }
-      });
+      }), Math.min(timeoutMs,2000), "飞书表情超时");
 
       const previousReactionId = reactionId;
       reactionId = response?.data?.reaction_id || reactionId;
 
       if (previousReactionId && previousReactionId !== reactionId) {
-        await client.im.v1.messageReaction.delete({
+        await withDeadline(client.im.v1.messageReaction.delete({
           path: {
             message_id: context.messageId,
             reaction_id: previousReactionId
           }
-        });
+        }), Math.min(timeoutMs,2000), "飞书表情超时");
       }
     } catch (error) {
-      console.warn("Failed to update reaction", error);
+      warn("Failed to update reaction", error);
     }
   };
 
@@ -158,14 +166,14 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
       return;
     }
 
-    await client.im.v1.message.patch({
+    checked(await client.im.v1.message.patch({
       path: {
         message_id: cardState.messageId
       },
       data: {
         content: encodeInteractiveCard(card)
       }
-    });
+    }));
   };
 
   const createCardEntity = async (card) => {
@@ -249,7 +257,7 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
   };
 
   const ensureCardReady = async () => {
-    if (cardState.messageId) {
+    if (cardState.messageId || cardState.mode === "none") {
       return;
     }
 
@@ -259,12 +267,14 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
     }
 
     createMessagePromise = (async () => {
-      const initialCard = buildInitialStreamingCard();
+      const initialCard = buildInitialStreamingCard(progressLines.at(-1));
 
       if (config.feishu.streamingCardEnabled) {
         try {
-          const cardId = await createCardEntity(initialCard);
-          const response = await replyCardByCardId(cardId);
+          const cardId = await bounded(createCardEntity(initialCard));
+          if (!cardId) throw new Error("No card ID");
+          const response = checked(await bounded(replyCardByCardId(cardId)));
+          if (!response?.data?.message_id) throw new Error("No card message ID");
           cardState.mode = "cardkit";
           cardState.cardId = cardId;
           cardState.messageId = response?.data?.message_id || "";
@@ -272,15 +282,21 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
           flush.setReady(Boolean(cardState.messageId));
           return;
         } catch (error) {
-          console.warn("CardKit streaming setup failed, falling back to interactive patch cards", error);
+          warn("CardKit streaming setup failed, falling back to interactive patch cards", error);
         }
       }
 
-      const response = await replyInteractiveCard(initialCard);
-      cardState.mode = "patch";
-      cardState.messageId = response?.data?.message_id || "";
-      cardState.sequence = 0;
-      flush.setReady(Boolean(cardState.messageId));
+      try {
+        const response = checked(await bounded(replyInteractiveCard(initialCard)));
+        if (!response?.data?.message_id) throw new Error("No card message ID");
+        cardState.mode = "patch";
+        cardState.messageId = response.data.message_id;
+        cardState.sequence = 0;
+        flush.setReady(true);
+      } catch (error) {
+        cardState.mode = "none";
+        warn("Progress card unavailable; continuing with messages",error);
+      }
     })();
 
     try {
@@ -301,20 +317,20 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
 
     if (cardState.mode === "cardkit" && cardState.cardId) {
       try {
-        await streamCardContent(content);
+        await bounded(streamCardContent(content));
         return;
       } catch (error) {
         if (isRateLimitError(error)) {
           return;
         }
 
-        console.warn("CardKit streaming update failed, switching to patch mode", error);
+        warn("CardKit streaming update failed, switching to patch mode", error);
         cardState.mode = "patch";
       }
     }
 
     try {
-      await patchInteractiveCard({
+      await bounded(patchInteractiveCard({
         schema: "2.0",
         config: {
           wide_screen_mode: true,
@@ -331,10 +347,10 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
             }
           ]
         }
-      });
+      }));
     } catch (error) {
       if (!isRateLimitError(error)) {
-        console.warn("Interactive patch update failed", error);
+        warn("Interactive patch update failed", error);
       }
     }
   };
@@ -351,51 +367,78 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
 
   const applyFinalCard = async (card) => {
     await ensureCardReady();
+    if (!cardState.messageId) return false;
 
     if (cardState.mode === "cardkit" && cardState.cardId) {
       try {
-        await setCardStreamingMode(false);
-        await updateCardKitCard(card);
-        return;
+        await bounded(setCardStreamingMode(false));
+        await bounded(updateCardKitCard(card));
+        return true;
       } catch (error) {
-        console.warn("CardKit finalization failed, switching to patch mode", error);
+        warn("CardKit finalization failed, switching to patch mode", error);
         cardState.mode = "patch";
       }
     }
 
-    await patchInteractiveCard(card);
+    try { await bounded(patchInteractiveCard(card)); return true; }
+    catch (error) { warn("Final progress card unavailable",error); return false; }
   };
 
+  const replyBody = async (type, content) => {
+    const reply=checked(await bounded(client.im.v1.message.reply({path:{message_id:context.messageId}, data:{msg_type:type,content}})));
+    if (!reply?.data?.message_id) throw new Error("飞书未确认消息送达");
+  };
+  const replyPlain = text => replyBody("text",JSON.stringify({text}));
   const replyMarkdownChunks = async (text, label) => {
     const chunks = buildMarkdownReplyChunks(text, config.feishu.maxReplyChars, label);
     for (const chunk of chunks) {
-      await client.im.v1.message.reply({
-        path: {
-          message_id: context.messageId
-        },
-        data: {
-          msg_type: "post",
-          content: encodePostMessage(chunk)
-        }
-      });
+      try { await replyBody("post",encodePostMessage(chunk)); }
+      catch (error) {
+        // Only retry a definite platform rejection, never an ambiguous network
+        // failure that might have delivered this exact answer already.
+        if (!(Number(extractApiCode(error)) > 0) || isRateLimitError(error)) throw error;
+        await replyPlain(chunk);
+      }
     }
   };
 
+  const finish = status => {
+    finalized = true;
+    statusText = status;
+    clearInterval(heartbeat);
+    flush.complete();
+  };
+
   return {
-    async acknowledge(ahead) {
+    dispose() { finish("Completed"); },
+    acknowledge(ahead, voice = false) {
+      if (receipt) return receipt;
       statusText = ahead > 0 ? `Queued (${ahead} ahead)` : "Received";
       pushLine(ahead > 0 ? `已进入队列，前方还有 ${ahead} 个任务` : "指令已接收，正在准备任务");
 
-      await queueOperation(async () => {
-        await setReaction(config.feishu.reactionAck);
+      if (voice) pushLine("已收到语音，正在识别");
+      receipt = queueOperation(async () => {
+        const reaction = setReaction(config.feishu.reactionAck);
         await ensureCardReady();
-        await performFlush();
+        if (cardState.mode === "none") await replyPlain(voice ? "已收到语音，正在识别。" : "已收到，正在处理。");
+        await reaction;
+        if (finalized || heartbeatMs <= 0) return;
+        heartbeat = setInterval(() => {
+          if (finalized) return;
+          if (cardState.mode !== "none") return flushSoon();
+          // Plain replies cannot be edited. Send at most one reminder.
+          clearInterval(heartbeat);
+          void queueOperation(() => !finalized && replyPlain("仍在处理，完成后会自动回复。"))
+            .catch(error => warn("Progress reminder failed",error));
+        }, heartbeatMs);
+        heartbeat.unref?.();
       });
+      return receipt;
     },
 
-    start() {
+    start(label = "已开始执行 Codex") {
       statusText = "Running";
-      pushLine("已开始执行 Codex");
+      pushLine(label);
       flushSoon();
     },
 
@@ -405,6 +448,7 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
     },
 
     onCodexEvent(event) {
+      if (finalized || event?.item?.phase === "commentary") return;
       if (["item.started", "item.updated", "item.completed"].includes(event?.type) &&
           event.item?.type === "agent_message" && typeof event.item.text === "string") {
         answerItems.set(event.item.id || "answer", event.item.text);
@@ -421,11 +465,21 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
       void text;
     },
 
+    async completeQuery(text, failed = false, deliver = replyPlain) {
+      finish(failed ? "Failed" : "Completed");
+      await queueOperation(async () => {
+        await flush.waitForFlush();
+        const card = failed ? buildFailureCard(buildReporterState(),text) : buildFinalCard(buildReporterState());
+        const delivered = await applyFinalCard(card);
+        // History can contain markup and attachment directives. It is data.
+        if (!failed || !delivered) await bounded(deliver(text));
+        await setReaction(failed ? config.feishu.reactionFailure : config.feishu.reactionSuccess);
+      });
+    },
+
     async completeSuccess(result) {
-      finalized = true;
-      statusText = "Completed";
+      finish("Completed");
       pushLine("结果已准备完成");
-      flush.complete();
 
       const rawFinalReply = cleanCodexCliNoise(result.message) || result.message || "Done.";
       const { cleanedText, attachments: rawAttachments } = parseReplyAttachments(rawFinalReply);
@@ -483,10 +537,8 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
     },
 
     async completeFailure(text) {
-      finalized = true;
-      statusText = "Failed";
+      finish("Failed");
       pushLine("执行过程中出现错误");
-      flush.complete();
 
       const failureCard = buildFailureCard(buildReporterState(), text, {
         previewChars: config.feishu.cardReplyPreviewChars
@@ -495,7 +547,7 @@ export function createFeishuRunReporter({ client, config, context, attachmentHel
       await queueOperation(async () => {
         await flush.waitForFlush();
         await setReaction(config.feishu.reactionFailure);
-        await applyFinalCard(failureCard);
+        if (!await applyFinalCard(failureCard)) await replyPlain("Codex 未完成这次请求。请在本机查看会话状态后重试。");
       });
     }
   };

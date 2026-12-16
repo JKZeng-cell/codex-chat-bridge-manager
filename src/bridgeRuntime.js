@@ -1,5 +1,6 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 import path from "node:path";
+import { quickInbound } from "./quickChat.js";
 
 import { createCodexRunner, CodexRunError } from "./codexRunner.js";
 import { getCodexFailureMessage } from "./codexErrors.js";
@@ -16,9 +17,13 @@ import {
   sendReplyAttachments
 } from "./feishuAttachments.js";
 import { buildSessionKey, createThreadStore } from "./threadStore.js";
+import {selectTopic,topicRequest} from "./chatTopics.js";
+import {runNativeTopic} from "./nativeChat.js";
 import { createFeishuRunReporter } from "./feishuReporter.js";
+import { feishuVoice } from "./voiceInput.js";
 import { getFeishuReplySkillContext } from "./feishuReplySkill.js";
 import { buildInstalledLarkSkillContext } from "./skillRegistry.js";
+import { resolveSkillInvocation } from "./skillInvocation.js";
 import { TaskQueue } from "./taskQueue.js";
 import { applyCompressedContext } from "./sessionCompression.js";
 import {
@@ -111,6 +116,7 @@ function createSessionRecord(current, context, config, now) {
     chatId: context.chatId,
     chatType: context.chatType,
     openId: context.openId,
+    ...(context.topicKey?{title:context.topicTitle,topicOwner:context.openId,temporary:!config.feishu.sessionThreadsEnabled}:{}),
     createdAt: current?.createdAt || now,
     updatedAt: now,
     lastMessageId: context.messageId,
@@ -120,7 +126,7 @@ function createSessionRecord(current, context, config, now) {
 
 export function createBridgeRuntime(runtimeConfig, hooks = {}) {
   const config = runtimeConfig || loadConfig();
-  const runner = createCodexRunner(config);
+  const runner = hooks.runner || createCodexRunner(config);
   const queue = new TaskQueue(config.runtime.maxConcurrentJobs);
   const sessionStore = createThreadStore(config.runtime.sessionThreadStorePath);
   const attachmentStore = createSessionAttachmentStore({
@@ -129,6 +135,7 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
   });
   const seenMessageIds = new Map();
   const sessionExecutionChains = new Map();
+  const attachmentKey=ctx=>config.codex.nativeChats?JSON.stringify([ctx.chatType,ctx.chatId,ctx.openId]):buildSessionKey(ctx);
   const helpText = buildHelpText(config.feishu.commandPrefix);
   const larkHelpText = buildFeishuHelpText(config.feishu.commandPrefix);
   const preferredSkillContext = buildPreferredSkillContext(config.bot?.preferredSkills);
@@ -137,16 +144,26 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
     appId: config.feishu.appId,
     appSecret: config.feishu.appSecret,
     appType: Lark.AppType.SelfBuild,
-    domain: Lark.Domain.Feishu
+    domain: config.bot?.platformConfig?.brand === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu
   };
 
   let client = null;
   let wsClient = null;
+  let accepting = 0;
+  let recognizing = false;
   let state = "stopped";
   let startedAt = "";
   let stoppedAt = "";
   let lastError = "";
   let lastMessageAt = "";
+  let lastPrivateEventAt = "";
+  function transportState() {
+    if (!config.bot?.quickPrivate || state !== "running") return state;
+    const actual = wsClient?.getConnectionStatus?.().state;
+    if (actual === "connected") return "running";
+    if (actual === "failed" || actual === "idle") return "error";
+    return "starting";
+  }
 
   function emitLog(level, message, extra = {}) {
     hooks.onLog?.({
@@ -290,19 +307,23 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
 
     if (!config.feishu.sessionThreadsEnabled) {
       return runner.run({
-        prompt: promptWithContext,
+        prompt,
         messageId: context.messageId,
         onEvent: (event) => reporter.onCodexEvent(event),
         onStderr: (text) => reporter.onStderr(text)
       });
     }
 
+    if(config.codex.nativeChats) return runNativeTopic({config,store:sessionStore,key:sessionKey,title:context.topicTitle,
+      runner,prepare:hooks.prepareNative,request:{prompt,messageId:context.messageId,
+        onEvent:event=>reporter.onCodexEvent(event),onStderr:text=>reporter.onStderr(text)}});
+
     if (existingRecord?.threadId) {
-      reporter.note("Reusing existing Codex session for this Feishu conversation.");
+      reporter.note("正在继续上次会话");
     } else if (existingRecord?.compressedSummary) {
-      reporter.note("Starting a fresh Codex thread from a compressed session summary.");
+      reporter.note("正在从压缩摘要恢复上下文");
     } else {
-      reporter.note("Creating a new Codex session for this Feishu conversation.");
+      reporter.note("正在创建 Codex 会话");
     }
 
     try {
@@ -318,7 +339,7 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
       return result;
     } catch (error) {
       if (existingRecord?.threadId && isMissingSessionThreadError(error)) {
-        reporter.note("The previous thread is no longer available. Starting a new one.");
+        reporter.note("原会话不可用，正在创建新会话");
         await persistSessionThread(context, "");
 
         const result = await runner.run({
@@ -374,7 +395,13 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
         responseText: truncateMiddle(cleanedMessage, 6000)
       });
 
-      await reporter.completeSuccess(result);
+      try { await reporter.completeSuccess(result); }
+      catch {
+        await updateHistoryEntry(context, entryId, {deliveryStatus:"unconfirmed"});
+        emitLog("warn", "Codex completed; Feishu reply delivery was not confirmed");
+        return;
+      }
+      await updateHistoryEntry(context, entryId, {deliveryStatus:"delivered"});
     } catch (error) {
       const durationMs = Date.now() - started;
       const details =
@@ -425,8 +452,17 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
     const chatId = data.message.chat_id;
     const chatType = data.message.chat_type;
     const messageType = data.message.message_type;
-    const text = messageType === "text" ? parseMessageText(data.message.content) : "";
+    let text = messageType === "text" || (config.bot?.quickPrivate && messageType === "post")
+      ? parseMessageText(data.message.content, messageType) : "";
     const openId = data?.sender?.sender_id?.open_id || "";
+    if (config.bot?.quickPrivate) {
+      if (data.sender?.sender_type !== "user") return;
+      if (chatType === "p2p" && chatId && openId) lastPrivateEventAt = new Date().toISOString();
+      const accepted = await quickInbound(config, {userId:openId, chatId, chatType, text}, hooks.claimQuick, hooks.quickHint);
+      if (!accepted) return;
+      if (accepted.paired || accepted.hint) { await replyText(messageId, accepted.hint || "已连接，可以直接私聊我了。"); return; }
+      text = accepted.text;
+    }
 
     const context = {
       messageId,
@@ -436,6 +472,28 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
     };
 
     lastMessageAt = new Date().toISOString();
+
+    if (messageType === "audio" && chatType === "p2p" && config.codex.nativeChats &&
+        (config.bot.quickPrivate || config.feishu.allowedOpenIds.has(openId)) &&
+        config.feishu.allowPlainTextInP2P && openId && chatId && isAuthorized(context)) {
+      if (recognizing) {
+        await replyText(messageId,"上一条语音还在识别，本条未提交，请稍后重发。");
+        return;
+      }
+      recognizing = true;
+      const reporter = createFeishuRunReporter({client,config,context});
+      try {
+        await reporter.acknowledge(0,true).catch(() => emitLog("warn","Feishu voice receipt was not confirmed"));
+        reporter.start("正在识别语音");
+        text = await feishuVoice(client,data.message,hooks.transcribe);
+        if (!text) throw new Error("语音不能用于配对、审批或斜杠指令，请改发文字。");
+      } catch (error) {
+        await reporter.completeQuery(error.message,true);
+        return;
+      } finally { recognizing = false; }
+      try { return await dispatchCommand(context,text,reporter); }
+      catch (error) { reporter.dispose(); throw error; }
+    }
 
     if (config.feishu.attachmentsEnabled && (messageType === "image" || messageType === "file" || messageType === "audio")) {
       if (!isAuthorized(context)) {
@@ -452,7 +510,7 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
       }
 
       try {
-        const sessionKey = buildSessionKey(context);
+        const sessionKey = attachmentKey(context);
         const savedAttachment = await downloadIncomingAttachment({
           client,
           attachment,
@@ -484,7 +542,12 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
       return;
     }
 
-    const command = extractCommand({
+    return dispatchCommand(context,text);
+  }
+
+  async function dispatchCommand(context,text,voiceReporter) {
+    const {messageId,chatId,chatType,openId} = context;
+    const command = voiceReporter ? {type:"codex",prompt:text} : extractCommand({
       text,
       chatType,
       commandPrefix: config.feishu.commandPrefix,
@@ -493,6 +556,41 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
 
     if (command.type === "ignore") {
       return;
+    }
+
+    if (hooks.remote && isAuthorized(context) && ["help","status","codex"].includes(command.type)) {
+      let claimed = false;
+      const handled = await hooks.remote.handle(config, {
+        id:messageId, chatType, chatId, userId:openId, text:command.prompt || "/" + command.type,
+        async reply(value) {
+          if (voiceReporter && !claimed) return voiceReporter.completeQuery(value);
+          const result=await replyText(messageId,value);
+          if (Number(result?.code) || !result?.data?.message_id) throw new Error("飞书未确认消息送达。");
+        },
+        enqueue:task=>queue.push(task),
+        attachments() {
+          if (!config.feishu.attachmentsEnabled) return [];
+          const key = attachmentKey(context), files = attachmentStore.list(key);
+          const items = files.filter(file=>file.type==="image").map(file=>({type:"localImage",path:file.savedPath}));
+          const other = files.filter(file=>file.type!=="image");
+          if (other.length) items.push({ type:"text", text:buildFeishuAttachmentPromptContext(other), text_elements:[] });
+          if (files.length) attachmentStore.clear(key);
+          return items;
+        },
+        reporter() {
+          claimed = true;
+          const r = voiceReporter || createFeishuRunReporter({ client, config, context });
+          return { acknowledge:turn=>r.acknowledge(turn ? queue.activeCount + queue.pending.length : 0)
+              .catch(()=>emitLog("warn","Feishu receipt was not confirmed")),
+            start:label=>r.start(label), progress:r.note, event:event=>r.onCodexEvent(event),
+            query:r.completeQuery, failure:error=>r.completeFailure(error),
+            success:(message,durationMs)=>r.completeSuccess({message,durationMs}) };
+        }
+      });
+      if (handled) {
+        if (!claimed) voiceReporter?.dispose();
+        return;
+      }
     }
 
     if (command.type === "help") {
@@ -571,11 +669,16 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
 
     const snapshot = queue.snapshot();
     const ahead = snapshot.activeCount + snapshot.pendingCount;
-    const reporter = createFeishuRunReporter({ client, config, context });
+    const reporter = voiceReporter || createFeishuRunReporter({ client, config, context });
     const sessionAttachments = config.feishu.attachmentsEnabled
-      ? attachmentStore.list(buildSessionKey(context))
+      ? attachmentStore.list(attachmentKey(context))
       : [];
-    const codexPrompt = buildCodexPrompt(command.prompt, {
+    const native=config.codex.nativeChats===true,routing=native?topicRequest(command.prompt):null;
+    if(native && !routing.text){await replyText(messageId,"请在 /new 或 /continue 后写下问题。");return;}
+    let taskPrompt;
+    try { taskPrompt = await resolveSkillInvocation(native?routing.text:command.prompt, config); }
+    catch (error) { await replyText(messageId, error.message); return; }
+    const codexPrompt = buildCodexPrompt(taskPrompt, {
       skillContext: preferredSkillContext,
       feishuSkillContext: buildInstalledLarkSkillContext(config.skills?.roots),
       replySkillContext: getFeishuReplySkillContext(config.feishu.replySkillPath, config.feishu.replySkillEnabled),
@@ -583,15 +686,25 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
       requesterOpenId: context.openId,
       grantRequesterManageAccess: config.feishu.grantRequesterManageAccess
     });
-    const entryId = await createQueuedHistoryEntry(context, command.prompt, sessionAttachments);
+    if(native && sessionAttachments.length)attachmentStore.clear(attachmentKey(context));
+    const entryId = native?null:await createQueuedHistoryEntry(context, command.prompt, sessionAttachments);
 
-    await reporter.acknowledge(ahead);
+    // A missing card/reaction permission must not strand an accepted turn in
+    // the queue. The reporter orders its acknowledgements and final deliveries.
+    const receipt = reporter.acknowledge(ahead).catch(() => emitLog("warn", "Feishu receipt was not confirmed"));
     emitLog("info", "Queued Feishu request", {
       sessionKey: buildSessionKey(context),
       messageId
     });
 
-    void queue.push(() => runInSessionOrder(context, () => handleCodexJob(context, codexPrompt, reporter, entryId)));
+    void queue.push(() => runInSessionOrder(context, async () => {
+      await receipt;
+      if(!native)return handleCodexJob(context,codexPrompt,reporter,entryId);
+      const topic=selectTopic(await sessionStore.list(),context,routing,config.feishu.sessionThreadsEnabled);
+      const routed={...context,topicKey:topic.sessionKey,topicTitle:topic.title};
+      const id=await createQueuedHistoryEntry(routed,routing.text,sessionAttachments);
+      return handleCodexJob(routed,codexPrompt,reporter,id);
+    })).catch(async error=>{emitLog("error","未能准备会话");await reporter.completeFailure(error.message).catch(()=>{});});
   }
 
   return {
@@ -599,7 +712,10 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
 
     async start() {
       if (state === "running" || state === "starting") {
-        return this.getStatus();
+        if (transportState() !== "error") return this.getStatus();
+        const jobs=queue.snapshot();
+        if (jobs.activeCount || jobs.pendingCount) throw new Error("机器人仍有任务，请稍后再试。");
+        await this.stop();
       }
 
       client = new Lark.Client(baseConfig);
@@ -611,14 +727,17 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
       setState("starting");
       emitLog("info", "Starting Feishu bridge runtime");
 
+      const receiver=wsClient;
       await wsClient.start({
         eventDispatcher: new Lark.EventDispatcher({}).register({
           "im.message.receive_v1": async (data) => {
+            if (wsClient!==receiver || !["running","starting"].includes(state)) return;
+            accepting++;
             void handleMessageEvent(data).catch((error) => {
               emitLog("error", "Failed to handle Feishu message event", {
                 details: error instanceof Error ? error.message : String(error)
               });
-            });
+            }).finally(()=>{accepting--;});
             return;
           }
         })
@@ -638,6 +757,8 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
         return this.getStatus();
       }
 
+      const jobs=queue.snapshot();
+      if (accepting || jobs.activeCount || jobs.pendingCount) throw new Error("机器人仍在接收消息或执行任务，请稍后断开。");
       setState("stopping");
       emitLog("info", "Stopping Feishu bridge runtime");
 
@@ -663,14 +784,16 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
     },
 
     getStatus() {
+      const jobs=queue.snapshot();
       return {
         botId: config.bot?.id || "default",
         botName: config.bot?.name || config.bot?.id || "default",
-        state,
+        state:transportState(),
         startedAt,
         stoppedAt,
         lastError,
         lastMessageAt,
+        lastPrivateEventAt,
         workdir: config.codex.workdir,
         timeoutMs: config.codex.timeoutMs,
         idleTimeoutMs: config.codex.idleTimeoutMs,
@@ -678,7 +801,7 @@ export function createBridgeRuntime(runtimeConfig, hooks = {}) {
         logDir: config.runtime.logDir,
         sessionStorePath: config.runtime.sessionThreadStorePath,
         reconnectInfo: wsClient?.getReconnectInfo?.() || null,
-        queue: queue.snapshot()
+        queue: {activeCount:jobs.activeCount, pendingCount:jobs.pendingCount+accepting}
       };
     }
   };

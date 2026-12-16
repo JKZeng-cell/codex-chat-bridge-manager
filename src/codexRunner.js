@@ -9,6 +9,7 @@ import { finished } from "node:stream/promises";
 import { cleanCodexCliNoise } from "./utils.js";
 import { PLATFORM_CLIS, platformCliDirectory, platformCliEnvironment, resolvePlatformCli } from "./platformCli.js";
 import { createRunWatchdog, resolveBotTimeouts } from "./runTimeouts.js";
+import {codexForLaunch,codexSpawnMessage} from "./pluginCodexExecutable.js";
 
 function makeRunId(messageId) {
   const safeMessageId = messageId.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -17,7 +18,7 @@ function makeRunId(messageId) {
     .toString("hex")}`;
 }
 
-function buildCommand(config, outputPath, prompt, resumeSessionId) {
+export function buildCommand(config, outputPath, prompt, resumeSessionId) {
   const args = [];
   if (config.codex.cliMode === "local") {
     args.push(config.codex.localCliPath);
@@ -28,6 +29,14 @@ function buildCommand(config, outputPath, prompt, resumeSessionId) {
   }
 
   args.push("-C", config.codex.workdir);
+  // The human operator's bridge control plane must not be a robot tool.
+  args.push("-c", 'plugins."codex-chat-bridge@codex-chat-bridge-local".enabled=false');
+  if (config.codex.explicitSandbox) {
+    args.push("--no-daemon", "--disable", "plugins", "-a", "never", "-c", 'approval_policy="never"', "-c", `sandbox_mode=${JSON.stringify(config.codex.sandbox)}`);
+  }
+  if (config.codex.reasoningEffort) {
+    args.push("-c", `model_reasoning_effort=${JSON.stringify(config.codex.reasoningEffort)}`);
+  }
 
   if (config.codex.model) {
     args.push("--model", config.codex.model);
@@ -48,6 +57,7 @@ function buildCommand(config, outputPath, prompt, resumeSessionId) {
   }
 
   args.push("--json");
+  if (config.codex.explicitSandbox) args.push("--ignore-user-config");
 
   if (!resumeSessionId) {
     args.push("--color", "never");
@@ -67,7 +77,7 @@ function buildCommand(config, outputPath, prompt, resumeSessionId) {
     args.push(resumeSessionId);
   }
 
-  args.push(...config.codex.extraArgs, prompt);
+  args.push(...config.codex.extraArgs, "--", prompt);
 
   return {
     command: config.codex.cliBin,
@@ -96,14 +106,16 @@ export function createCodexRunner(config, options = {}) {
       const transcriptPath = path.join(config.runtime.logDir, `${runId}.transcript.log`);
       const metadataPath = path.join(config.runtime.logDir, `${runId}.metadata.json`);
 
-      const { command, args } = buildCommand(config, outputPath, prompt, resumeSessionId);
+      const codex=await codexForLaunch(config.codex);
+      if (signal?.aborted) throw new CodexRunError("Codex execution cancelled", {cancelled:true});
+      const { command, args } = buildCommand({...config,codex}, outputPath, prompt, resumeSessionId);
       const transcriptStream = fs.createWriteStream(transcriptPath, { flags: "a" });
       const startedAt = Date.now();
       let stderrTail = "";
       let stdoutTail = "";
       let stdoutBuffer = "";
       let threadId = resumeSessionId || "";
-      let terminal = "";
+      let terminal = "", turnAccepted = false;
       let lastAgentMessage = "";
       let completeProcess;
       let completionTimer;
@@ -117,6 +129,7 @@ export function createCodexRunner(config, options = {}) {
       const parseEvent = (line) => {
         try {
           const event = JSON.parse(line);
+          if (event.type === "turn.started") turnAccepted=true;
           if (event?.type === "thread.started" && typeof event.thread_id === "string") threadId = event.thread_id;
           if (event.type === "item.completed" && event.item?.type === "agent_message" &&
               typeof event.item.text === "string" && event.item.phase !== "commentary") lastAgentMessage = event.item.text;
@@ -143,7 +156,7 @@ export function createCodexRunner(config, options = {}) {
         config.bot.platformCliEnabled ? resolvePlatformCli(platform, config.platformClis?.[platform]) : "") : process.env;
       const child = spawn(command, args, {
         cwd: config.codex.workdir,
-        env,
+        env: { ...env, CODEX_CHAT_BRIDGE_CHILD: "1" },
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"]
       });
@@ -219,7 +232,8 @@ export function createCodexRunner(config, options = {}) {
           settled = true;
           watchdog?.stop();
           reject(
-            new CodexRunError(`Failed to start Codex: ${error.message}`, {
+            new CodexRunError(config.codex.resolveExecutable ? codexSpawnMessage(error.code) : `Failed to start Codex: ${error.message}`, {
+              launchCode:config.codex.resolveExecutable?error.code:undefined,
               outputPath,
               transcriptPath,
               metadataPath,
@@ -264,9 +278,10 @@ export function createCodexRunner(config, options = {}) {
         durationMs,
         exitCode,
         terminalEvent: terminal,
+        turnAccepted,
         cleanupRequested,
         ...timeoutPolicy,
-        ...(runError ? { timeoutType: runError.details?.timeoutType || "", cancelled: runError.details?.cancelled === true,
+        ...(runError ? { launchCode:runError.details?.launchCode,timeoutType: runError.details?.timeoutType || "", cancelled: runError.details?.cancelled === true,
           limitMs: runError.details?.limitMs, idleForMs: runError.details?.idleForMs } : {}),
         command,
         args,

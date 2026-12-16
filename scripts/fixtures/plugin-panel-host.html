@@ -1,0 +1,115 @@
+<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box}html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style>
+<iframe sandbox="allow-scripts" title="Isolated bridge panel" src="/panel"></iframe>
+<script>
+const fixtures = [
+  { id:"lab", name:"研发助手", platform:"dingtalk", state:"running", model:"default", sandbox:"read-only",
+    reasoningEffort:"default", memory:true, autoStart:true, allowedChatIds:["fixture-room"], allowedUserIds:[] },
+  { id:"team", name:"团队工作台", platform:"wecom", state:"stopped", model:"default", sandbox:"read-only",
+    reasoningEffort:"default", memory:true, autoStart:false, allowedChatIds:[], allowedUserIds:["fixture-user"] }
+];
+fixtures.push({...fixtures[0],id:"docs",name:"文档助手",platform:"feishu"}, {...fixtures[1],id:"pocket",name:"随身助手",platform:"weixin"});
+if (location.search) fixtures.length = 0;
+if (["?unclaimed","?older-worker"].includes(location.search)) fixtures.push({id:"old",platform:"feishu",name:"旧飞书助手",state:"running",needsFirstChat:true,model:"default",
+  sandbox:"read-only",memory:true,autoStart:false,allowedChatIds:[],allowedUserIds:[]});
+let unavailable = location.search === "?offline", draft, intent, removal, viewPreferences=false;
+let review;const revision="2026-01-03T00:00:00.000Z";
+window.calls = []; window.denied = false;
+addEventListener("message", e => {
+  const frame = document.querySelector("iframe");
+  if (e.source !== frame.contentWindow || !e.data?.method || e.data.id == null) return;
+  const { id, method, params } = e.data;
+  const send = result => frame.contentWindow.postMessage({jsonrpc:"2.0",id,result}, "*");
+  if (method === "ui/initialize") return send({protocolVersion:"2026-01-26",hostInfo:{name:"isolated-host",version:"1"},hostCapabilities:{experimental:{"openai/message":{}}},hostContext:{theme:"light",styles:{variables:{"--color-text-primary":"rgb(35, 35, 35)","--border-radius-md":"9px"}}}});
+  if (method === "ui/message") { draft=params; return send({}); }
+  if (method === "ui/open-link") { window.openedUrl=params.url;return send({}); }
+  if (method !== "tools/call") return;
+  const {name,arguments:a} = params; window.calls.push([name,a]);
+  if (window.denied) {
+    const reason=window.denied===true?"declined":window.denied; window.denied=false;
+    return send({isError:true,_meta:{"chat-bridge/consent":reason},content:[{type:"text",text:reason==="declined"?"此次操作未获允许，未执行。":"此视图未能显示 Codex 确认框，未执行操作。"}]});
+  }
+  let v, image;
+  const b = fixtures.find(i=>i.id===a.botId);
+  if(name==="bridge_status" && unavailable) { unavailable=false; return send({isError:true,content:[{type:"text",text:"插件服务未能启动，可在面板中重试。"}]}); }
+  if(name==="bridge_status") v={bots:fixtures.length,online:fixtures.filter(x=>x.state==="running").length,recoverPrivateChat:location.search!=="?older-worker",removeBot:location.search!=="?older-worker"};
+  else if(name==="bridge_remove_preview" || name==="bridge_remove_confirm") {
+    let data;
+    if(a.dismiss) {removal=null;data={closed:true};}
+    else if(name==="bridge_remove_preview" && b){removal={ticket:"x".repeat(32),expiresAt:Date.now()+90000,botId:b.id,name:b.name,platform:b.platform};data=removal;}
+    else if(removal && removal.ticket===a.ticket){data={removed:true,botId:removal.botId};fixtures.splice(fixtures.findIndex(x=>x.id===removal.botId),1);removal=null;}
+    else return send({isError:true,content:[{type:"text",text:"移除确认不可用"}]});
+    return send({content:[],_meta:{"chat-bridge/removal":data}});
+  }
+  else if(name==="bridge_panel_directory") {
+    const ticket="d".repeat(32), expiresAt=Date.now()+(window.directoryTtl||600000);
+    if (a.action!=="prepare"&&a.ticket!==ticket) throw Error("Invalid directory fixture ticket");
+    if (a.action==="prepare") viewPreferences=a.preferences===true;
+    if (a.action==="show" && window.declineShow) {window.declineShow=false;return send({isError:true,_meta:{"chat-bridge/consent":"declined"},content:[{type:"text",text:"已取消"}]});}
+    const privateData=a.action==="close"?{closed:true}:{ticket,expiresAt,...(a.action==="prepare"?{}:{bots:fixtures.map(({id,name,platform,state,needsFirstChat,busy,memory,autoStart})=>({id,name,platform,state,needsFirstChat,busy,...(viewPreferences?{revision,preferences:{memory,autoStart}}:{})}))})};
+    const finish=()=>send({content:[],...(window.stripDirectory?{}:{_meta:{"chat-bridge/directory":privateData}})});
+    if (a.action==="prepare" && window.delayPrepare) {window.deliverPrepare=finish;return;}
+    if (a.action==="show" && window.delayShow) {window.deliverDirectory=finish;return;}
+    return finish();
+  }
+  else if(name==="bridge_panel_read" || name==="bridge_settings_prepare" || name==="bridge_settings_apply"){
+    let data;
+    if(name==="bridge_panel_read")data=a.section==="desktopCheck"?{ready:true,listMs:14}:a.section==="remote"?{enabled:!!b.remote,eligible:true,owner:"…123456"}:a.section==="access"?{allowedUserIds:b.allowedUserIds,allowedChatIds:b.allowedChatIds}:a.section==="sessions"?
+      {total:1,sessions:[{sessionKey:"demo",turns:2,openInCodex:"codex://threads/01234567-89ab-4cde-8123-456789abcdef"}]}:{current:{model:b.model,reasoningEffort:b.reasoningEffort,sandbox:b.sandbox},
+      models:[{id:"fixture-model",label:"Fixture model",efforts:["medium"]}],sandboxes:["read-only","workspace-write"],selectedSkillIds:["fixture:hidden"],skills:[{id:"fixture:notes"}],totalMatchingSkills:1};
+    else if(name==="bridge_settings_prepare"){
+      const {botId,revision,service,publish,remote,...changes}=a;
+      data=review={botId,ticket:"s".repeat(32),until:Date.now()+90000,...(remote!==undefined?{remote,owner:"…123456"}:service?{service}:publish?{publish}:{changes})};
+    }else{
+      if(!review || a.ticket!==review.ticket)throw Error("Invalid review");
+      const target=fixtures.find(x=>x.id===review.botId);
+      if(review.service){target.state=review.service==="stop"?"stopped":"running";data={botId:target.id,state:target.state};}
+      else if(review.publish)data={nativePrepared:true,sessionKey:review.publish,openInCodex:"codex://threads/11234567-89ab-4cde-8123-456789abcdef"};
+      else if(review.remote!==undefined){target.remote=review.remote;data={eligible:true,enabled:target.remote,owner:"…123456"};}
+      else {Object.assign(target,review.changes);data={saved:true,revision,connection:target,note:"设置已保存。"};}
+      review=null;
+    }
+    return send({content:[],_meta:{"chat-bridge/settings":data}});
+  }
+  else if(name==="bridge_connections") v={bots: b ? [b]:fixtures};
+  else if(name==="bridge_service") { b.state = a.action==="stop"?"stopped":"running"; v={state:b.state}; }
+  else if(name==="bridge_catalog") v={current:{model:b.model,reasoningEffort:b.reasoningEffort,sandbox:b.sandbox},models:[{id:"fixture-model",label:"Fixture model",efforts:["medium"]}],sandboxes:["read-only","workspace-write"],selectedSkillIds:["fixture:hidden"],skills:[{id:"fixture:notes"}],totalMatchingSkills:1};
+  else if(name==="bridge_configure") { Object.assign(b,a); v={saved:true,connection:b,note:"设置已保存。"}; }
+  else if(name==="bridge_sessions") v={total:1,sessions:[{sessionKey:"demo",turns:2}]};
+  else if(name==="bridge_pair_prepare") {
+    intent=a; return send({content:[],...(window.stripPrivate?{}:{_meta:{"chat-bridge/pairing":{ticket:"t".repeat(32)}}})});
+  }
+  else if(name==="bridge_pair_apply") {
+    if(!intent || a.ticket!=="t".repeat(32)) throw Error("Invalid fixture ticket");
+    const op=intent; intent=null;
+    if (op.action === "poll" && window.pollFailures > 0) {
+      window.pollFailures--; return send({isError:true, content:[{type:"text",text:"暂时无法检查扫码状态"}]});
+    }
+    if(op.action==="create") {window.pairPlatform=op.platform; window.isQuick=op.mode==="quick";}
+    v={bindingId:"local-qr",platform:window.pairPlatform,state:op.action==="cancel"?"cancelled":"waiting",message:"等待扫码"};
+    let quick;
+    if (op.action==="resume" || op.action==="repair") {
+      window.pairPlatform="feishu";window.isQuick=true;v.platform="feishu";
+      if (op.action==="resume") {
+        v.state="connected";v.botId=op.botId;quick={phase:"claim",code:"TEST2-DEMO3",expiresAt:Date.now()+600000,feishuAppId:"cli_fixture"};
+      }
+    }
+    if(op.action==="poll" && window.finishBinding) {
+      if(!fixtures.some(x=>x.id==="new")) fixtures.push({id:"new",name:"新连接",platform:"wecom",state:"stopped",model:"default",sandbox:"read-only",reasoningEffort:"default",memory:true,autoStart:false,allowedChatIds:[],allowedUserIds:[]});
+      v={...v,state:"connected",botId:"new",message:"平台绑定已保存"};
+      if(window.isQuick) {
+        const fresh=fixtures.find(x=>x.id==="new");fresh.state="running";
+        quick=window.claimed||window.pairPlatform==="weixin" ? {phase:"ready",transport:"running"} :
+          {phase:"claim",transport:"running",code:"TEST2-DEMO3",expiresAt:Date.now()+600000};
+        if(quick.phase==="ready")fresh.allowedUserIds=["demo-user"];
+      }
+    }
+    if(op.action==="connect") {
+      const fresh=fixtures.find(x=>x.id==="new"); Object.assign(fresh,{state:"running", allowedUserIds:op.allowedUserIds||[],allowedChatIds:op.allowedChatIds||[],autoStart:op.autoStart});
+      return send({content:[{type:"text",text:JSON.stringify({state:"running",botId:"new"})}]});
+    }
+    if(v.state==="waiting") image={type:"image",mimeType:"image/png",data:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cRUkAAAAASUVORK5CYII="};
+    return send({content:[{type:"text",text:JSON.stringify(v)},...(image?[image]:[])],_meta:{"chat-bridge/pairing":{pairing:"p".repeat(32),canConnect:!window.isQuick&&v.state==="connected",quick}}});
+  } else throw Error("Unexpected fixture tool: "+name);
+  send({content:[{type:"text",text:JSON.stringify(v)},...(image?[image]:[])]});
+});
+</script>

@@ -1,3 +1,5 @@
+import { describeCodexEvent } from "./utils.js";
+
 export function splitReply(text, maxBytes = 16000) {
   const chunks = [];
   let chunk = "";
@@ -24,7 +26,9 @@ export function createPlatformReplies(message, options = {}) {
   const sentItems = new Set();
   let sentText = "";
   let latest = "";
+  let phase = "", lastPhase = "", reminders = 0;
   let closed = false;
+  let asking = false;
   let timer;
   let heartbeat;
   let queued = false;
@@ -62,10 +66,27 @@ export function createPlatformReplies(message, options = {}) {
     void enqueue(flush).catch((error) => options.onError?.(error)).finally(() => { flushQueued = false; });
   }
 
+  function schedule() {
+    if (timer || closed || !enabled) return;
+    timer = setTimeout(() => {
+      timer = null;
+      queueFlush();
+    }, interval);
+  }
+
+  function progress(label) {
+    if (!label || closed || phase === label) return;
+    phase = label;
+    if (replace()) schedule();
+  }
+
+  const elapsed = () => Math.max(1, Math.round((Date.now() - createdAt) / 1000));
   async function flush() {
+    if (asking || closed) return;
     if (replace()) {
-      const text = latest;
+      const text = latest || (phase && phase !== lastPhase ? phase + " · " + elapsed() + " 秒" : "");
       if (!text || text === sentText) return;
+      lastPhase = phase;
       await send(text, false);
       sentText = text;
     } else {
@@ -84,31 +105,42 @@ export function createPlatformReplies(message, options = {}) {
       queued = isQueued;
       if (options.heartbeatMs > 0 && !heartbeat) {
         heartbeat = setInterval(() => {
-          if (closed || !replace() || heartbeatQueued || Date.now() - lastWriteAt < options.heartbeatMs) return;
+          if (closed || asking || heartbeatQueued || Date.now() - lastWriteAt < options.heartbeatMs) return;
+          if (!replace() && (!enabled || reminders >= 2 || latest ||
+            (reminders && Date.now() - lastWriteAt < 60000))) return;
           heartbeatQueued = true;
           void enqueue(async () => {
-            if (closed) return;
-            const elapsed = Math.max(1, Math.round((Date.now() - createdAt) / 1000));
-            const progress = queued ? `任务仍在排队，已等待 ${elapsed} 秒。` : `仍在处理，已等待 ${elapsed} 秒，完成后会自动回复。`;
-            await send(latest ? latest + "\n\n" + progress : progress, false);
+            if (closed || asking) return;
+            if (!replace()) reminders++;
+            const status = (queued ? "任务仍在排队" : phase || "仍在处理") + " · " + elapsed() + " 秒";
+            await send(latest ? latest + "\n\n" + status : status, false);
           }).catch((error) => options.onError?.(error)).finally(() => { heartbeatQueued = false; });
         }, options.heartbeatMs);
         heartbeat.unref?.();
       }
-      return enqueue(() => send(isQueued ? "收到，已加入队列，稍后处理。" : "收到，正在处理…", false));
+      const subject = message.voice ? "已收到语音" : "收到";
+      return enqueue(() => send(subject + (isQueued ? "，已加入队列，稍后处理。" : "，正在处理…"), false));
     },
-    started() { queued = false; },
+    started(label) { queued = false; progress(label); },
+    progress,
+    ask(text) {
+      asking = true;
+      clearTimeout(timer);
+      timer = null;
+      return enqueue(() => send(text, false));
+    },
     onEvent(event) {
-      if (closed || !enabled || !["item.started", "item.updated", "item.completed"].includes(event?.type)) return;
+      if (event?.type === "input.resolved") asking = false;
+      if (closed || !enabled || event?.item?.phase === "commentary") return;
+      progress(describeCodexEvent(event));
+      if (!["item.started", "item.updated", "item.completed"].includes(event?.type)) return;
       const item = event.item;
       if (item?.type !== "agent_message" || typeof item.text !== "string") return;
+      asking = false;
       const id = item.id || "answer";
       items.set(id, { text: item.text, completed: event.type === "item.completed" });
       latest = [...items.values()].map((entry) => entry.text).filter(Boolean).join("\n\n");
-      if (!timer) timer = setTimeout(() => {
-        timer = null;
-        queueFlush();
-      }, interval);
+      schedule();
     },
     async finish(text, failed = false) {
       closed = true;
