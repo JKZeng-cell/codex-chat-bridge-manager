@@ -58,7 +58,7 @@ async function smoke() {
   const root = path.resolve(import.meta.dirname, "..");
   const args=process.argv.slice(2), keepWorker=args.includes("--keep-existing-worker"), aggregateOnly=keepWorker || args.includes("--installed-aggregate");
   const workspace = path.resolve(args.find(a=>!a.startsWith("--")) || root);
-  const marketplacePath = path.join(root, ".agents", "plugins", "marketplace.json");
+  const marketplacePath = path.join(process.env.BRIDGE_TEST_MARKETPLACE || root, ".agents", "plugins", "marketplace.json");
   const plugin = "codex-chat-bridge", market = plugin + "-local";
   const manifest = JSON.parse(await fs.readFile(path.join(root, "plugins", plugin, ".codex-plugin", "plugin.json"), "utf8"));
   const dir = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "plugins", "cache", market, plugin, manifest.version);

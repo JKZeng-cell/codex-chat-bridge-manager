@@ -40,9 +40,13 @@ jobs:
           /bin/sh -n plugins/codex-chat-bridge/macos/launch.sh
           cmp scripts/macos-plugin.mcp.json plugins/codex-chat-bridge/.mcp.json
           node --test test/macosPlugin.test.js test/pluginCodexExecutable.test.js test/pluginLifecycle.test.js
-      - name: Install, discover the sidebar and initialize the CLI without a login
+      - name: Install the ZIP, discover the sidebar and initialize the CLI without a login
         run: |
-          /bin/sh plugins/codex-chat-bridge/macos/launch.sh install
+          node scripts/package-macos-plugin.mjs
+          unzip -q dist/plugins/CodexChatBridgePlugin-*-macos.zip -d "$RUNNER_TEMP/archive test"
+          export BRIDGE_TEST_MARKETPLACE="$(find "$RUNNER_TEMP/archive test" -name 'CodexChatBridgePlugin-*-macos' -type d)"
+          cmp plugins/codex-chat-bridge/macos/launch.sh "$BRIDGE_TEST_MARKETPLACE/plugins/codex-chat-bridge/macos/launch.sh"
+          /bin/sh "$BRIDGE_TEST_MARKETPLACE/plugins/codex-chat-bridge/macos/launch.sh" install
           node scripts/verify-plugin.mjs
           /bin/sh plugins/codex-chat-bridge/macos/launch.sh doctor
           /bin/sh plugins/codex-chat-bridge/macos/launch.sh release
