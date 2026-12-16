@@ -1,0 +1,18 @@
+{
+  "name": "codex-chat-bridge",
+  "version": "0.6.2",
+  "description": "Scan to chat with Codex over Feishu, WeCom, WeChat or DingTalk. Manage private conversations, models, skills and access in the Codex sidebar.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex 桥接",
+    "shortDescription": "在 Codex 侧栏扫码绑定，用机器人直接私聊 Codex，无需桌面工作台",
+    "logo": "./assets/bridge-light.png",
+    "logoDark": "./assets/bridge-dark.png",
+    "composerIcon": "./assets/bridge-light.png",
+    "composerIconDark": "./assets/bridge-dark.png",
+    "developerName": "JKZeng",
+    "category": "Productivity",
+    "brandColor": "#252525"
+  }
+}

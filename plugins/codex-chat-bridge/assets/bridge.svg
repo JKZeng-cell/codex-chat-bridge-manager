@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" color="#252525">
+  <title>Chat Bridge</title>
+  <path fill="currentColor" fill-rule="evenodd" d="
+    M7 3h10a5 5 0 0 1 5 5v6a5 5 0 0 1-5 5h-6.4l-4.9 3.1c-.6.38-1.35-.07-1.26-.79l.42-3.05A5 5 0 0 1 2 14V8a5 5 0 0 1 5-5Z
+    M6.6 8.7a1.05 1.05 0 0 1 1.48-1.49l3.12 3.13a1 1 0 0 1 0 1.42l-3.12 3.12a1.05 1.05 0 0 1-1.48-1.49l2.35-2.34Z
+    M13.5 12.9h3.5a1.05 1.05 0 0 1 0 2.1h-3.5a1.05 1.05 0 0 1 0-2.1Z"/>
+</svg>

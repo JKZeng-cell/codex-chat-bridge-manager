@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>机器人连接 · Codex 桥接</title>
+  <style>/* PANEL_STYLE */</style>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-plug" viewBox="0 0 20 20"><path d="M7 2.5v4m6-4v4M5 7h10v2a5 5 0 0 1-10 0zM10 14v3.5"/></symbol>
+    <symbol id="i-unplug" viewBox="0 0 20 20"><path d="m3 3 14 14M7 2v2m6-2v5m-3 0h5v2c0 1-.2 1.8-.7 2.5M5 8v1a5 5 0 0 0 7.5 4.3M10 14v3.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16.4 8A6.6 6.6 0 0 0 5.1 5.5L3.5 7.4M3.5 3.9v3.5H7M3.6 12A6.6 6.6 0 0 0 14.9 14.5l1.6-1.9m-3.5 0h3.5v3.5"/></symbol>
+    <symbol id="i-next" viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 20 20"><path d="m9 4-6 6 6 6M3.5 10h13"/></symbol>
+    <symbol id="i-close" viewBox="0 0 20 20"><path d="m5.5 5.5 9 9m0-9-9 9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 20 20"><path d="m3.5 10 4.2 4.2 8.8-8.9"/></symbol>
+    <symbol id="i-search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="8" rx="2"/><path d="M6.5 9V6a3.5 3.5 0 0 1 7 0v3M10 12.5v1"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 20 20"><path d="M3 6h3m4 0h7M3 14h7m4 0h3"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 20 20"><path d="M17 9.5A7 7 0 0 1 7.2 16L3 17l1-4.1A7 7 0 1 1 17 9.5Z"/><path d="M7 8h6m-6 3h4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="3"/><path d="m6 7 3 3-3 3m5-.5h3"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4m0 2.8v.2"/></symbol>
+    <symbol id="i-remove" viewBox="0 0 20 20"><path d="M3 5.5h14M7 5.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1.5M5 5.5l.7 10a1.5 1.5 0 0 0 1.5 1.4h5.6a1.5 1.5 0 0 0 1.5-1.4l.7-10M8.3 8.5l.3 5.2m3.1-5.2-.3 5.2"/></symbol>
+  </svg>
+  <main class="desk">
+    <header class="bar">
+      <div class="breadcrumb"><span class="bridge-mark" aria-hidden="true"></span><span>插件</span><span class="slash" aria-hidden="true">/</span><strong>Codex 桥接</strong></div>
+      <div class="bar-tools"><span class="status" id="health" role="status">正在连接</span><button class="icon-button" id="refresh" type="button" title="刷新状态" aria-label="刷新状态" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+    </header>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <div id="overview">
+      <header class="headline">
+        <div><h1 id="list-title" tabindex="-1">机器人连接</h1><p class="muted">连接聊天平台，在对话里调用 Codex。</p></div>
+        <button class="primary" id="add" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span id="add-label">添加连接</span></button>
+      </header>
+      <section aria-labelledby="collection-title">
+        <div class="section-label"><h2 id="collection-title">我的连接</h2><div class="bar-tools"><button id="hide-directory" type="button" class="soft" hidden>隐藏列表</button><span id="counts" class="count"></span></div></div>
+        <label class="search" id="search-wrap" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" aria-label="搜索机器人名称或平台" placeholder="搜索名称或平台"></label>
+        <div id="list" class="surface" aria-live="polite"><p class="loading">正在启动插件服务…</p></div>
+      </section>
+      <details class="usage"><summary><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>如何发起任务<svg class="icon caret" aria-hidden="true"><use href="#i-next"/></svg></summary>
+        <div class="usage-body"><p>绑定后，在私聊中用文字或语音提问：</p><code>帮我总结这次讨论</code><small>飞书语音需本机离线识别模型，其他平台需提供转写。配对、指令和审批请用文字。</small><p>调用已分配的技能：</p><code>/codex /skill 技能名 任务描述</code><p>在机器人设置中开启「电脑模式」，即可在私聊中切换本机 Codex 会话：</p><code>/sessions</code><small>回复 /use 1 选择，再直接发消息续聊。用 /active 查询进行中的会话。电脑模式仅限本人私聊。</small></div>
+      </details>
+    </div>
+    <section id="detail" aria-labelledby="detail-title" hidden>
+      <button id="close-detail" class="back soft" type="button"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>所有连接</button>
+      <header class="detail-head"><span class="avatar large" id="detail-mark" aria-hidden="true"></span><div class="identity"><h1 id="detail-title" tabindex="-1"></h1><div class="meta"><span id="detail-platform"></span><span id="detail-status" class="status"></span></div></div></header>
+      <div id="detail-content"></div>
+    </section>
+    <footer><span>插件专属数据<span id="runtime-version"></span></span><span>Powered by JKZeng</span></footer>
+  </main>
+  <dialog id="binding" aria-labelledby="bind-title">
+    <header class="dialog-head"><h2 id="bind-title">添加连接</h2><button id="hide-bind" class="icon-button" type="button" aria-label="关闭" title="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <p id="bind-error" role="status" aria-live="polite" hidden></p>
+    <div id="bind-help" hidden><button type="button" id="bind-draft">在 Codex 中打开草稿</button></div>
+    <div id="bind-body"></div>
+  </dialog>
+  <dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-description">
+    <header class="dialog-head"><h2 id="remove-title">移除机器人？</h2></header>
+    <div class="directory-prompt">
+      <strong id="remove-target"></strong>
+      <p id="remove-description">仅断开并移除此插件中的绑定。平台上的机器人、聊天记录和已有 Codex 会话都会保留。要再次连接，需重新绑定。</p>
+      <p id="remove-feedback" role="status" aria-live="polite" class="hint"></p>
+      <div class="form-actions"><button id="remove-cancel" type="button" autofocus>取消</button><button id="remove-apply" class="danger" type="button" disabled>确认移除</button></div>
+    </div>
+  </dialog>
+  <dialog id="settings-review" aria-labelledby="review-title">
+    <header class="dialog-head"><h2 id="review-title">确认更改</h2></header>
+    <div class="directory-prompt">
+      <strong id="review-target"></strong><ul id="review-changes"></ul>
+      <div class="form-actions"><button id="review-cancel" type="button" autofocus>取消</button><button id="review-apply" type="button" class="primary">确认保存</button></div>
+    </div>
+  </dialog>
+  <script>/* PANEL_SCRIPT */</script>
+</body>
+</html>
